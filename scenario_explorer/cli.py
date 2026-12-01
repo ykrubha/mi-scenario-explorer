@@ -40,9 +40,13 @@ def _pct(x: float | None) -> str:
 
 
 def load(args):
-    fars = args.fars or ([DEFAULT_FARS] if _has_accident_files(DEFAULT_FARS) else [])
-    crss = args.crss or ([DEFAULT_CRSS] if _has_accident_files(DEFAULT_CRSS) else [])
-    mtcf = args.mtcf or (sorted(DEFAULT_MTCF.glob("*.csv")) if DEFAULT_MTCF.exists() else [])
+    if args.fars or args.crss or args.mtcf:
+        # Explicit sources: use exactly these, never mix in the default folders.
+        fars, crss, mtcf = args.fars or [], args.crss or [], args.mtcf or []
+    else:
+        fars = [DEFAULT_FARS] if _has_accident_files(DEFAULT_FARS) else []
+        crss = [DEFAULT_CRSS] if _has_accident_files(DEFAULT_CRSS) else []
+        mtcf = sorted(DEFAULT_MTCF.glob("*.csv")) if DEFAULT_MTCF.exists() else []
     if args.only:
         fars, crss, mtcf = [x if args.only == name else [] for name, x in
                             (("fars", fars), ("crss", crss), ("mtcf", mtcf))]

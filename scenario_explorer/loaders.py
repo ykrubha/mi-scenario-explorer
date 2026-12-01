@@ -83,6 +83,9 @@ def _open_csv(path: Path, encoding: str) -> Iterator[dict[str, str]]:
     """Stream rows (never holds the whole file in memory). Repeated strings are
     interned so millions of records share one copy of "Rain", "Daylight", ..."""
     intern = sys.intern
+    with path.open("rb") as raw:
+        if raw.read(3) == b"\xef\xbb\xbf":   # UTF-8 byte-order mark (NHTSA files from 2021 on)
+            encoding = "utf-8-sig"
     with path.open(newline="", encoding=encoding, errors="replace") as handle:
         # MTCF exports start with a title line ("Crashes for the Year 2023 for ...") and a
         # blank line before the real header. Skip lines until one has >= 2 columns.
@@ -147,7 +150,7 @@ class FarsLoader(SourceLoader):
             first = next(rows, None)
             if first is None:
                 continue
-            header = {k.strip().upper(): k for k in first}
+            header = {_clean_header(k): k for k in first}
             for column in self.REQUIRED:
                 if column not in header:
                     raise ValueError(f"{path}: required FARS column {column} is missing")
@@ -199,6 +202,11 @@ class FarsLoader(SourceLoader):
             raw=raw_fields,
         )
         return draft
+
+
+def _clean_header(name: str) -> str:
+    """Upper-case a column name and drop any byte-order mark, however it was decoded."""
+    return name.replace("\ufeff", "").replace("ï»¿", "").strip().strip('"').upper()
 
 
 def find_accident_files(root: Path) -> list[Path]:
@@ -277,7 +285,7 @@ class CrssLoader(SourceLoader):
             first = next(rows, None)
             if first is None:
                 continue
-            header = {k.strip().upper(): k for k in first}
+            header = {_clean_header(k): k for k in first}
             for column in self.REQUIRED:
                 if column not in header:
                     raise ValueError(f"{path}: required CRSS column {column} is missing")

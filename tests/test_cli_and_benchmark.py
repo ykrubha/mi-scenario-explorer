@@ -131,3 +131,16 @@ def test_cli_with_crss(fixtures_dir, capsys):
     assert "crashes: 9 records" in capsys.readouterr().out
     assert main(base + ["rank", "--min-support", "1"]) == 0
     assert "source=crss" in capsys.readouterr().err   # ranking defaults to the all-severity source
+
+
+def test_explicit_sources_do_not_pull_in_default_folders(tmp_path, monkeypatch, fixtures_dir, capsys):
+    """Passing --fars must not silently add data/raw/crss (regression: tests loaded real data)."""
+    import shutil
+    (tmp_path / "data" / "raw").mkdir(parents=True)
+    shutil.copytree(fixtures_dir / "crss", tmp_path / "data" / "raw" / "crss")
+    monkeypatch.chdir(tmp_path)
+    assert main(["--no-cache", "--fars", str(fixtures_dir / "fars"), "stats", "--by", "source"]) == 0
+    captured = capsys.readouterr()
+    assert "crss" not in captured.out and "loaded 11 crashes" in captured.err
+    assert main(["--no-cache", "stats", "--by", "source"]) == 0      # no flags: defaults are used
+    assert "crss" in capsys.readouterr().out

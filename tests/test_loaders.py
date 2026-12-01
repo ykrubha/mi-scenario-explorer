@@ -259,3 +259,20 @@ def test_record_rejects_bad_weight_and_state():
 def test_load_sources_with_crss(fixtures_dir):
     dataset, reports, _ = load_sources([fixtures_dir / "fars"], crss=[fixtures_dir / "crss"])
     assert dataset.sources() == {"fars", "crss"} and len(dataset) == 11 + 7
+
+
+@pytest.mark.parametrize("loader_name", ["fars", "crss"])
+def test_files_with_byte_order_mark(tmp_path, loader_name):
+    """NHTSA CSVs from 2021 on start with a UTF-8 BOM; the first column must still be found."""
+    from scenario_explorer.loaders import CrssLoader
+    folder = tmp_path / "2021"
+    folder.mkdir()
+    if loader_name == "fars":
+        text = "STATE,ST_CASE,YEAR,WEATHER\n26,260001,2021,2\n"
+        loader = FarsLoader(tmp_path)
+    else:
+        text = "CASENUM,YEAR,WEATHER,WEIGHT,MAX_SEV\n202100001,2021,2,10.5,3\n"
+        loader = CrssLoader(tmp_path)
+    (folder / "accident.csv").write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+    dataset, _, _ = load_dataset([loader])
+    assert len(dataset) == 1 and dataset[0].weather == "rain"
