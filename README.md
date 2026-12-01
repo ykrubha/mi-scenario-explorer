@@ -6,7 +6,7 @@ The data comes from two public NHTSA sources:
 - **FARS:** every fatal crash in the US.
 - **CRSS:** a weighted national sample of police-reported crashes of every severity.
 
-Under the hood are two query engines with identical answers: a full scan, and an **inverted index** (attribute value → set of record IDs, intersected smallest set first). The comparison between them is the point of the project. See [SPEC.md](SPEC.md).
+Under the hood are two query engines with identical answers: a full scan, and an **inverted index** (attribute value → set of record IDs, intersected smallest set first). The comparison between them is the point of the project. See [SPEC.md](SPEC.md) for the contract and evidence, and [REPORT.md](REPORT.md) for the results and findings.
 
 ## Quick start
 

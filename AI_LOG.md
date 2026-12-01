@@ -40,8 +40,15 @@ me after reviewing the output.
 - **Mcity.** I asked about switching to Mcity; the model checked and found its data is mostly camera/lidar recordings.
 - **Decision.** I chose FARS + CRSS. The model added a CRSS loader with survey weights, `state`/`region` attributes (so Michigan is a query, `state=26`, on all-states FARS), weighted KSI rates and rankings with tests that an unweighted version fails, and `scripts/download_data.py` for both datasets.
 
-**What I verified / kept / changed:** ⟨FILL after review, for example:
-- ran `make data`, exported MTCF for years …, and found the headers were … so I …;
-- checked the FARS code tables against the 2022 FARS Analytical User's Manual: …;
-- changed time-of-day buckets / min support / … because …;
-- the benchmark showed …, so I rewrote section 3.3 to say …⟩
+**Running it on the real data (same day):**
+- **Download.** `scripts/download_data.py` fetched FARS 2016–2023 and CRSS 2016–2023 (FARS 2015 was already there from an earlier download).
+- **Bug 1, found by running on real data.** Loading failed with "required FARS column STATE is missing". NHTSA files from 2021 on start with a UTF-8 byte-order mark. The model fixed the loader and added a regression test.
+- **Bug 2, found by my test run.** A CLI test took 2 minutes and failed: when a test passed `--fars`, the CLI still added my real `data/raw/crss` folder. The model changed the CLI so the default folders are used only when no source flags are given, and added a regression test.
+- **Results.** The data load (739,498 records, no rejected rows), `check` (1,000 queries OK), `bench` and `find_insights.py` all ran on my machine. The model filled SPEC.md section 3.4 and wrote REPORT.md from those outputs.
+- **A prediction the data corrected.** SPEC.md had predicted that the group-by ranking might beat the index, but the measurement showed the index faster (5.1 s vs 18.4 s), so the text was changed to match the data.
+
+**What I verified / kept / changed:** ⟨In your own words, 3–5 sentences. For example:
+- which numbers in SPEC.md and REPORT.md you checked against results/;
+- whether you agree with the findings, or reworded them;
+- what you would do differently;
+- anything you changed in the code yourself.⟩

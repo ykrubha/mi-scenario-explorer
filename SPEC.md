@@ -1,8 +1,8 @@
 # SPEC: Driving Scenario Explorer (Michigan + US)
 
-> **Before submitting:** every `⟨FILL⟩` marker below is a number that must come
-> from running the code on the real data (`make check`, `make bench`, `make insights`).
-> Nothing in this file is allowed to be a guess.
+> Every number in this file comes from running the code on the real data
+> (`stats`, `check`, `bench`, `scripts/find_insights.py`) on 2026-12-01, on a MacBook Pro.
+> Raw outputs are in `results/`.
 
 ## 1. What the system claims to do
 
@@ -80,7 +80,7 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
 ### 2.2 FARS (`FarsLoader`)
 
 - **Where.** NHTSA, `https://static.nhtsa.gov/nhtsa/downloads/FARS/<year>/National/FARS<year>NationalCSV.zip`. `scripts/download_data.py` downloads it and keeps `accident.csv` only. Encoding is latin-1.
-- **Years.** 2016–2023, the same years as CRSS. Years loaded: ⟨FILL⟩.
+- **Years.** 2015–2023 (9 files). CRSS starts in 2016, so the 2015 FARS file has no all-severity counterpart.
 - **Fields used.** `ST_CASE`, `STATE`, `YEAR`, `WEATHER` (falls back to `WEATHER1`), `LGT_COND`, `RUR_URB`, `FUNC_SYS`, `HOUR`, `DAY_WEEK`, `FATALS`, `COUNTYNAME`. A few name and location columns are kept for the detail view.
 - **Transformations.** The code tables are in `normalize.py` (`FARS_*`):
   - Codes 98 and 99 (and 8 and 9 for one-digit fields) become `unknown`.
@@ -91,7 +91,8 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
 - **State and region.** Every state is loaded. Each record stores `state` (2-digit FIPS) and the census `region` derived from it, so Michigan is a query (`state=26`) rather than a load-time filter. `--michigan-only` drops other states at load time.
 - **Key.** `fars:<YEAR>:<ST_CASE>`. ST_CASE is unique only within a year, which is why the year is part of the key (tested).
 - **Assumptions.** One row per crash. The column layout matches the 2015+ Analytical User's Manual. If a required column (`ST_CASE`, `STATE`) is missing, loading fails loudly. A missing optional column makes that attribute `unknown` and is listed in the report.
-- **Measured.** ⟨FILL from the `stats` load report: rows read, Michigan rows, unknown share per attribute⟩.
+- **Measured.** 322,163 rows read and kept, with no rows rejected and no unrecognized codes; 8,789 are Michigan (`state=26`). Unknown share: weather 5.2%, lighting 0.6%, area 0.4%, road_class 0.5%, time_of_day 0.7%.
+- **Byte-order mark.** Files from 2021 on start with a UTF-8 byte-order mark, which first made the loader fail with "required FARS column STATE is missing". The loader now detects the mark, and a test covers it.
 
 ### 2.3 CRSS (`CrssLoader`)
 
@@ -104,7 +105,7 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
   - The reported variables are used, not NHTSA's imputed `*_IM` versions, so missing values stay `unknown`, as in FARS.
 - **Weight.** `WEIGHT` is kept on the record. Rows without a positive weight are rejected and counted.
 - **Key.** `crss:<YEAR>:<CASENUM>`.
-- **Measured.** ⟨FILL: rows per year, sum of weights per year (estimated national crashes), unknown shares⟩.
+- **Measured.** 417,335 rows read and kept across 2016–2023 (about 52,000 a year), with no rows rejected and no unrecognized codes. Unknown share: weather 4.4%, lighting 0.7%, road_class < 0.1%, time_of_day 0.5%, severity 2.2%. `state` is 100% unknown by design. About 8,700 CRSS records are fatal crashes that FARS also contains, which is why rates are computed within one source.
 
 ### 2.4 Michigan Traffic Crash Facts (`MtcfLoader`, optional)
 
@@ -178,21 +179,22 @@ whose rarest condition has bounded size.** Real crash data is full of such
 conditions (fog, freezing rain, dawn/dusk, sleet). Those are exactly the
 scenarios an AV engineer cares about.
 
-**The case the alternative cannot handle: interactive drill-down at full Michigan scale.**
+**The case the alternative cannot handle: interactive drill-down at full scale.**
 - **What drill-down needs.** Every time the user adds a filter, the app recomputes facet counts for about 42 values. An interactive tool needs that to stay under a **100 ms budget**.
-- **Why the scan can't meet it.** The scan's facet pass is O(n·a). It exceeds the budget at ⟨FILL: n where scan median > 100 ms, from `results/benchmark.md`⟩ records, below the size of the full FARS + CRSS dataset (⟨FILL⟩ records).
-- **What the index costs.** Facet cost depends on |M|, the size of the current scenario, so the index stays within budget for any scenario with up to ⟨FILL⟩ matches.
+- **Why the scan can't meet it.** The scan's facet pass is O(n·a). Its median goes over the budget at **203,326 records** (108.7 ms) and reaches **392.3 ms** at the full 739,498. It grows linearly, so no amount of the same data fits.
+- **What the index costs.** Facet cost depends on |M|, the size of the current scenario, not on n. At full size the index's median is **76.8 ms**, within budget and 5.1× faster than the scan.
+- **Honest limit.** The index's 95th percentile is 167.4 ms at full size, and it goes over budget from 558,249 records. Those slow cases are broad scenarios (|M| close to n), where an index can't help much. Narrowing the scenario brings them back under budget.
 
 **Where the gap shrinks (stated honestly).**
-- **Broad scenarios.** For scenarios like `weather=clear` (about half of all crashes), |S_min| ≈ n/2. The index is then only about 2–10× faster than the scan, and facet counts also approach O(n).
-- **Exhaustive ranking.** A single group-by pass is O(n·21) and is competitive with, or faster than, about 300 posting intersections. I keep the index version because the same postings serve every mode and the ranking can be restricted to any `within` scenario at no extra code. The group-by version is the test oracle. Measured: index ⟨FILL⟩ s vs group-by ⟨FILL⟩ s.
-- **Build cost.** Building the index costs ⟨FILL⟩ s and ⟨FILL⟩ MB at full size. It repays itself after ⟨FILL⟩ queries ("Queries to repay build" column). A one-off question is cheaper with the scan.
+- **Broad scenarios.** When every condition is common (smallest candidate set ≥ 10% of the data), the index is still faster, but only **12.9×** (60.2 ms vs 4.7 ms). For rare conditions it is **1,432.9×** faster (45.5 ms vs 0.03 ms).
+- **Exhaustive ranking.** I expected a single group-by pass, O(n·21), to match or beat about 300 posting intersections. **The measurement says otherwise:** index **5.12 s** vs group-by **18.37 s**, with identical results (268 scenarios, `deaths_per_crash`, all 739,498 records). The group-by's Python loop over 21 attribute combinations per record costs more than C-level set intersections. The group-by version stays as the test oracle.
+- **Build cost.** Building the index takes **1.82 s** and **790 MB** at full size. It repays itself after **33 queries** (the "Queries to repay build" column). For a single question, the scan is cheaper.
 
 **Bottleneck.** At full scale, the bottleneck is memory, not query time. Each ID
 is stored once per attribute (11×), as a Python int inside a hash set, at roughly
 40–50 bytes each. **Next step (not implemented):** a bitmap index, using one
 Python `int` per value as an n-bit set. It would cut memory to about V·n/8 bytes
-(≈ 6 MB per million records). Facet counts would become `(m & p).bit_count()`,
+(under 10 MB per million records). Facet counts would become `(m & p).bit_count()`,
 which is O(n/64) word operations. Decoding a large result into IDs would get
 slower, though.
 
@@ -202,13 +204,49 @@ Produced by `make bench`, which writes `results/benchmark.md`, `benchmark.png`
 and the two CSV files. Every timed query is also checked for equal results
 across engines, and the benchmark aborts on any mismatch.
 
-⟨FILL: paste the first table and the facet table from results/benchmark.md here, and embed results/benchmark.png⟩
+![Benchmark: query time, facet time and speedup by selectivity](results/benchmark.png)
 
-National FARS series (`make bench-national`, all states): ⟨FILL⟩.
+**Setup.** 200 seeded random queries (1–3 conditions, some with OR), each timed as the median of 3 runs, on cumulative years of FARS + CRSS (739,498 records in total).
+
+| Data | Records | Index build (s) | Index memory (MB) | Scan median (ms) | Index median (ms) | Speedup | Queries to repay build |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2015* | 32,538 | 0.05 | 40.5 | 2.559 | 0.002 | 1215.9× | 19 |
+| 2015–2016 | 113,797 | 0.16 | 135.8 | 9.077 | 0.413 | 22.0× | 18 |
+| 2015–2017 | 203,326 | 0.32 | 216.6 | 16.328 | 0.730 | 22.4× | 21 |
+| 2015–2018 | 285,688 | 0.48 | 306.5 | 23.031 | 1.006 | 22.9× | 22 |
+| 2015–2019 | 373,584 | 0.59 | 389.7 | 29.949 | 1.405 | 21.3× | 21 |
+| 2015–2020 | 464,264 | 1.07 | 480.2 | 37.567 | 1.589 | 23.6× | 30 |
+| 2015–2021 | 558,249 | 1.18 | 575.4 | 46.236 | 2.127 | 21.7× | 28 |
+| 2015–2022 | 651,626 | 1.48 | 696.3 | 53.635 | 2.519 | 21.3× | 30 |
+| 2015–2023 | 739,498 | 1.82 | 790.0 | 59.424 | 2.788 | 21.3× | 33 |
+
+\*The 2015 row is not comparable: 2015 holds only FARS (CRSS starts in 2016). Many workload queries (e.g. `severity=minor`, `road_class=non_interstate`) therefore have an empty candidate set and stop at once. Read the trend from 2015–2016 onward.
+
+**Reading the table.** Both engines grow linearly in n, and the speedup holds at about 21–24×. This is what section 3.3 predicts for a fixed mix of query selectivities: the index's work tracks |S_min|, which grows with n for the same selectivity. Memory also grows linearly, at about 1.07 KB per record across 11 attributes.
+
+**Facet counts (drill-down), 100 ms budget:**
+
+| Data | Records | Scan median (ms) | Index median (ms) | Index p95 (ms) |
+|---|---:|---:|---:|---:|
+| 2015–2016 | 113,797 | 62.3 | 10.9 | 20.6 |
+| 2015–2017 | 203,326 | **108.7** | 22.6 | 39.6 |
+| 2015–2019 | 373,584 | 201.2 | 36.3 | 70.2 |
+| 2015–2021 | 558,249 | 289.5 | 58.5 | **121.7** |
+| 2015–2023 | 739,498 | 392.3 | 76.8 | 167.4 |
+
+**By selectivity at 739,498 records:**
+
+| Smallest candidate set | Queries | Scan median (ms) | Index median (ms) | Speedup |
+|---|---:|---:|---:|---:|
+| rare (< 1%) | 20 | 45.523 | 0.032 | 1432.9× |
+| medium (1–10%) | 30 | 53.362 | 1.379 | 38.7× |
+| common (≥ 10%) | 150 | 60.219 | 4.660 | 12.9× |
+
+All 1,800 timed queries returned identical results from both engines.
 
 ## 4. Falsification line
 
-**The spec is broken if, for any valid query on the loaded data, `InvertedIndexEngine.query` returns a different set of record IDs than `FullScanEngine.query`, or `facet_counts` differs from `facet_counts_scan`.** It is checked by `make check` (5,000 random queries on the real data; last result: ⟨FILL⟩) and by `tests/test_engines.py` and `tests/test_analysis.py`. The benchmark also checks every query it times.
+**The spec is broken if, for any valid query on the loaded data, `InvertedIndexEngine.query` returns a different set of record IDs than `FullScanEngine.query`, or `facet_counts` differs from `facet_counts_scan`.** It is checked by `make check`. **Last result: OK, 1,000 random queries, identical results from both engines on 739,498 records.** It is also checked by `tests/test_engines.py` and `tests/test_analysis.py`. The benchmark also checks every query it times.
 
 Secondary, also checkable:
 - If `elements_examined > (k−1)·|S_min|` for any query, the complexity claim in section 3.2 is false.

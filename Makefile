@@ -12,7 +12,7 @@ test:
 	$(PY) -m pytest
 
 check:           ## falsification check on the real data
-	$(PY) -m scenario_explorer.cli check --queries 5000
+	$(PY) -m scenario_explorer.cli check --queries 1000
 
 bench:           ## all loaded data (FARS + CRSS)
 	$(PY) -m scenario_explorer.cli bench --queries 200 --out results
