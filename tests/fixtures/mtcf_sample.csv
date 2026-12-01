@@ -1,0 +1,10 @@
+﻿Crash Instance,Crash Year,Crash Date,Time of Day,Day of Week,Weather Conditions (2016+),Lighting Conditions,Rural/Urban Area,Highway Class,Worst Injury in Crash,County
+2023000001,2023,01/14/2023,11:00 PM - 11:59 PM,Saturday,Rain,Dark - lighted,Urban,Interstate,Fatal injury (K),Wayne
+2023000002,2023,01/15/2023,7:00 AM - 7:59 AM,Sunday,Snow,Dark - unlighted,Rural,County road,Suspected serious injury (A),Washtenaw
+2023000003,2023,02/01/2023,1:00 PM - 1:59 PM,Wednesday,Clear,Daylight,Rural,US route,Suspected minor injury (B),Kent
+2023000004,2023,02/02/2023,Unknown,Thursday,Cloudy,Dusk,Urban,City street,Possible injury (C),Ingham
+2023000005,2023,03/03/2023,4:00 PM - 4:59 PM,Friday,Uncoded & errors,Unknown,,Other,No injury (O),Kent
+2023000006,2023,03/04/2023,12:00 AM - 12:59 AM,Saturday,Freezing rain,Dark - unknown lighting,Rural,Interstate,No injury (O),Marquette
+2023000007,2023,03/05/2023,6:00 PM - 6:59 PM,Sunday,Severe crosswinds,Dawn,Urban,State trunkline,Non-incapacitating injury,Oakland
+2023000001,2023,01/14/2023,11:00 PM - 11:59 PM,Saturday,Rain,Dark - lighted,Urban,Interstate,Fatal injury (K),Wayne
+2023000008,,03/06/2023,6:00 PM,Monday,Rain,Daylight,Urban,Interstate,No injury (O),Oakland

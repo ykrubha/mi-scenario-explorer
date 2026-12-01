@@ -1,0 +1,207 @@
+# SPEC: Michigan Driving Scenario Explorer
+
+> **Before submitting:** every `⟨FILL⟩` marker below is a number that must come
+> from running the code on the real data (`make check`, `make bench`, `make insights`).
+> Nothing in this file is allowed to be a guess.
+
+## 1. What the system claims to do
+
+**Purpose.** It lets a user describe a driving scenario as a combination of
+conditions, such as *rain or snow, after dark on an unlighted road, in a rural
+area*. The system returns every Michigan crash record that matches, together with
+how severe those crashes were. Two scenarios can be compared side by side, and
+every scenario can be ranked by severity. This is the same question an
+autonomous-driving team asks about its operating domain: which conditions produce
+the worst outcomes when something does go wrong?
+
+**Inputs.**
+- FARS `accident.csv` files (one per year).
+- Michigan Traffic Crash Facts (MTCF) CSV exports.
+- A scenario query of the form `attribute=value[|value…] …`.
+
+**Query semantics.** Values joined with `|` inside one attribute are OR'ed.
+Different attributes are AND'ed. The empty query matches everything.
+
+**Outputs, through five interaction modes (CLI and Streamlit):**
+
+| Mode | CLI | App tab | Uses the index? |
+|---|---|---|---|
+| Scenario search: count, share, severity mix, KSI rate with 95% CI, example records | `query` | Explore | yes, intersection |
+| Drill-down facet counts: how many matches each possible next filter would leave | (app) | Explore | yes, one intersection per value |
+| Side-by-side comparison of two scenarios | `compare` | Compare scenarios | yes |
+| Ranking of every 1- and 2-condition scenario by KSI rate, deaths per crash or count | `rank` | Riskiest scenarios | yes, posting-list intersections |
+| Detail view of one crash, with canonical fields and original source values | `record` | Record lookup | O(1) ID lookup |
+| Value counts | `stats` | Data quality | yes |
+
+**Guarantees.**
+1. **G1: Exact answers.** The index returns exactly the set of IDs that the full scan returns, for every valid query.
+2. **G2: Exact facet counts.** Facet counts and rankings equal their brute-force reference implementations.
+3. **G3: Index invariants.** The index's postings partition the record IDs for every attribute, and no query can mutate them.
+4. **G4: Bounded work.** The work the index does on a query is bounded by the sizes of its candidate sets, not by *n* (section 3.2).
+5. **G5: Canonical records only.** Every record carries canonical values only. Raw codes the loader cannot decode become `unknown` and are counted in the load report. They are never silently guessed.
+
+**Non-guarantees (what the system does NOT claim).**
+- **No exposure, so no crash risk.** The KSI rate is the share of reported crashes in a scenario that killed or seriously injured someone. It describes **severity given a crash**. It does not say how *likely* a crash is in that scenario: the data contains no miles driven, so "rain is dangerous" cannot be concluded from crash counts alone.
+- **Correlation, not cause.** Rankings are associations. Speed, alcohol and seat-belt use are not controlled for.
+- **Severity is the police assessment at the scene.** "Suspected serious injury (A)" is coded by the officer, not confirmed medically.
+- **The two sources overlap.** Michigan fatal crashes appear in both FARS and MTCF. The system does not link them, so severity rates must be computed within one source. The app and CLI default to `source=mtcf` for KSI and `source=fars` for deaths per crash, and warn when a query mixes sources.
+- **Facets have no latency guarantee for very broad scenarios.** Their cost grows with the number of matches (section 3.3).
+
+## 2. Data contract
+
+### 2.1 Canonical schema (`scenario_explorer/schema.py`)
+
+| Attribute | Values | Notes |
+|---|---|---|
+| weather | clear, cloudy, rain, freezing_rain, sleet_hail, snow, fog, wind, other, unknown | |
+| lighting | daylight, dawn_dusk, dark_lighted, dark_unlighted, dark_unknown_lighting, other, unknown | |
+| area | urban, rural, unknown | |
+| road_class | interstate_freeway, arterial, collector, local, other, unknown | |
+| time_of_day | overnight 00–05, morning 06–09, midday 10–15, afternoon_rush 16–18, evening 19–23, unknown | Buckets cover the 24 hours exactly once (tested) |
+| day_type | weekday, weekend, unknown | |
+| severity | fatal (K), serious (A), minor (B), possible (C), none (O), unknown | KABCO scale; KSI = fatal ∪ serious |
+| source | fars, mtcf | |
+| year | any 4-digit year | Open vocabulary |
+
+**Missing values.** `unknown` is an ordinary value, **not a wildcard**. A record
+whose weather was not reported matches `weather=unknown` and nothing else. This
+choice is deliberate: treating unknown as "could be anything" would inflate every
+scenario. A test checks it, and a mutant engine that makes the opposite choice is
+caught (`tests/test_mutants.py::UnknownIsWildcard`).
+
+### 2.2 FARS (`FarsLoader`)
+
+- **Where.** NHTSA, `https://static.nhtsa.gov/nhtsa/downloads/FARS/<year>/National/FARS<year>NationalCSV.zip`. `scripts/download_fars.py` downloads it and keeps `accident.csv` only. Encoding is latin-1.
+- **Years.** 2015 onward. 2015 is the first year with `RUR_URB` and `FUNC_SYS`. Years loaded: ⟨FILL: e.g. 2015–2023⟩.
+- **Fields used.** `ST_CASE`, `STATE`, `YEAR`, `WEATHER` (falls back to `WEATHER1`), `LGT_COND`, `RUR_URB`, `FUNC_SYS`, `HOUR`, `DAY_WEEK`, `FATALS`, `COUNTYNAME`. A few name and location columns are kept for the detail view.
+- **Transformations.** The code tables are in `normalize.py` (`FARS_*`):
+  - Codes 98 and 99 (and 8 and 9 for one-digit fields) become `unknown`.
+  - Codes absent from the table become `unknown` and are counted in `LoadReport.unmapped_codes`.
+  - `HOUR` 99 becomes no hour, so `time_of_day=unknown`.
+  - `DAY_WEEK` 1 (Sunday) and 7 (Saturday) are `weekend`.
+  - Severity is `fatal` by definition.
+- **Filter.** `STATE == 26` (Michigan) by default. `--all-states` keeps every state; it is used only for the national scale benchmark.
+- **Key.** `fars:<YEAR>:<ST_CASE>`. ST_CASE is unique only within a year, which is why the year is part of the key (tested).
+- **Assumptions.** One row per crash. The column layout matches the 2015+ Analytical User's Manual. If a required column (`ST_CASE`, `STATE`) is missing, loading fails loudly. A missing optional column makes that attribute `unknown` and is listed in the report.
+- **Measured.** ⟨FILL from `stats` load report: rows read, Michigan rows kept, unknown share per attribute⟩.
+
+### 2.3 Michigan Traffic Crash Facts (`MtcfLoader`)
+
+- **Where.** UMTRI, michigantrafficcrashfacts.org, crash-level CSV export (instructions in `data/README.md`). Encoding is UTF-8, possibly with a byte-order mark.
+- **Fields used.** Crash ID, year, weather, lighting, time of day, day of week, rural/urban, highway class, worst injury in crash, and county.
+- **Header matching.** The export's column names depend on the options chosen. The loader matches headers against an alias list: an exact match first, then a substring match, with no column used twice. An explicit JSON override (`--mtcf-columns`) takes precedence. Columns actually matched in my export: ⟨FILL⟩.
+- **Transformations.** Keyword rules in `normalize.py` (`text_*`). The order of the checks is part of the contract and is tested:
+  - "Non-incapacitating" is `minor`, not `serious`.
+  - "Dark – unlighted" is `dark_unlighted`, not `dark_lighted`.
+  - "Freezing rain" is `freezing_rain`, not `rain`.
+  - KABCO letters in parentheses take priority.
+  - Blank, "Unknown", "Uncoded…" and "Not reported" become `unknown`.
+  - Unrecognised non-empty text becomes `other` and is counted in the report.
+- **Rows rejected.** Rows with no valid 4-digit year are rejected and counted.
+- **Key.** `mtcf:<year>:<crash id>`. Repeated IDs across export files are dropped (the first one is kept) and counted.
+- **Measured.** ⟨FILL: rows, years, unknown share per attribute, and the top unmapped values⟩.
+
+### 2.4 Record and dataset invariants (`records.py`)
+
+- `CrashRecord` is immutable (a frozen dataclass), and its constructor rejects any non-canonical value. This prevents the index from drifting out of sync with the records.
+- `Dataset` guarantees `records[i].record_id == i` (dense IDs, so ID lookup is O(1)), and unique `source_key`s. Negative or out-of-range IDs raise `KeyError`. They never wrap around, which is tested.
+
+## 3. DS&A decision: inverted index with smallest-first set intersection
+
+### 3.1 The choice
+
+- **Alternative (baseline): `FullScanEngine`.** Test every record against every condition.
+- **Chosen: `InvertedIndexEngine`.** `postings[attribute][value] = frozenset(record IDs)`.
+
+A query works in three steps:
+1. Take one candidate set per condition: the posting itself for a single value, or the union of the postings for an OR.
+2. Sort the candidate sets by size.
+3. Intersect them in that order, stopping early once the running result is empty.
+
+Postings are `frozenset`s, so a query cannot corrupt the index. The broken version
+of this, intersecting in place with `&=`, is a classic bug. A test catches it
+(`MutatesPostings`).
+
+### 3.2 Complexity (n records, a = 9 indexed attributes, k conditions, Sᵢ = candidate set i, M = result)
+
+| Operation | Full scan | Inverted index |
+|---|---|---|
+| Build | none | O(n·a) time, O(n·a) IDs of memory |
+| Single-value lookup | O(n) | O(1) to get the posting |
+| k-condition query | O(n·k) | O(Σ unions + k log k + Σᵢ≥₂ min(\|acc\|, \|Sᵢ\|)) ≤ O(k·\|S_min\|) when every condition has one value |
+| Facet counts for a scenario | O(n·a), one pass | O(\|M\| + Σ_values min(\|M\|, \|P_v\|)) ≤ O(V·\|M\|), V ≈ 41 values |
+| Rank all 1–2 condition scenarios | O(n·C), one group-by pass with C = 21 attribute combos | O(Σ over ≈ 300 scenarios of min(\|P_a\|, \|P_b\|)) |
+| ID lookup | O(1) | O(1) |
+
+The O(k·|S_min|) bound on intersection work is tested directly: the engine
+records `elements_examined`, and `test_intersection_work_bounded_by_smallest_set`
+asserts `elements_examined ≤ (k−1)·|S_min|` on 300 random queries.
+
+### 3.3 Why it matters, and when it does not
+
+**Where the index wins.** It wins when one condition is selective. The scan's
+cost is fixed at *n*, while the index's cost tracks the smallest candidate set.
+For a fixed mix of query selectivities, both grow linearly with *n*. The index's
+speedup is then roughly a constant, about 1 / (k · selectivity of S_min). So the
+honest asymptotic statement is this: **the index is sublinear only for scenarios
+whose rarest condition has bounded size.** Real crash data is full of such
+conditions (fog, freezing rain, dawn/dusk, sleet). Those are exactly the
+scenarios an AV engineer cares about.
+
+**The case the alternative cannot handle: interactive drill-down at full Michigan scale.**
+- **What drill-down needs.** Every time the user adds a filter, the app recomputes facet counts for about 41 values. An interactive tool needs that to stay under a **100 ms budget**.
+- **Why the scan can't meet it.** The scan's facet pass is O(n·a). It exceeds the budget at ⟨FILL: n where scan median > 100 ms, from `results/benchmark.md`⟩ records, below the size of the full MTCF dataset (⟨FILL⟩ records).
+- **What the index costs.** Facet cost depends on |M|, the size of the current scenario, so the index stays within budget for any scenario with up to ⟨FILL⟩ matches.
+
+**Where the gap shrinks (stated honestly).**
+- **Broad scenarios.** For scenarios like `weather=clear` (about half of all crashes), |S_min| ≈ n/2. The index is then only about 2–10× faster than the scan, and facet counts also approach O(n).
+- **Exhaustive ranking.** A single group-by pass is O(n·21) and is competitive with, or faster than, about 300 posting intersections. I keep the index version because the same postings serve every mode and the ranking can be restricted to any `within` scenario at no extra code. The group-by version is the test oracle. Measured: index ⟨FILL⟩ s vs group-by ⟨FILL⟩ s.
+- **Build cost.** Building the index costs ⟨FILL⟩ s and ⟨FILL⟩ MB at full size. It repays itself after ⟨FILL⟩ queries ("Queries to repay build" column). A one-off question is cheaper with the scan.
+
+**Bottleneck.** At full scale, the bottleneck is memory, not query time. Each ID
+is stored once per attribute (9×), as a Python int inside a hash set, at roughly
+40–50 bytes each. **Next step (not implemented):** a bitmap index, using one
+Python `int` per value as an n-bit set. It would cut memory to about V·n/8 bytes
+(≈ 6 MB per million records). Facet counts would become `(m & p).bit_count()`,
+which is O(n/64) word operations. Decoding a large result into IDs would get
+slower, though.
+
+### 3.4 Evidence
+
+Produced by `make bench`, which writes `results/benchmark.md`, `benchmark.png`
+and the two CSV files. Every timed query is also checked for equal results
+across engines, and the benchmark aborts on any mismatch.
+
+⟨FILL: paste the first table and the facet table from results/benchmark.md here, and embed results/benchmark.png⟩
+
+National FARS series (`make bench-national`, all states): ⟨FILL⟩.
+
+## 4. Falsification line
+
+**The spec is broken if, for any valid query on the loaded data, `InvertedIndexEngine.query` returns a different set of record IDs than `FullScanEngine.query`, or `facet_counts` differs from `facet_counts_scan`.** It is checked by `make check` (5,000 random queries on the real data; last result: ⟨FILL⟩) and by `tests/test_engines.py` and `tests/test_analysis.py`. The benchmark also checks every query it times.
+
+Secondary, also checkable:
+- If `elements_examined > (k−1)·|S_min|` for any query, the complexity claim in section 3.2 is false.
+- If any record in the dataset holds a value outside `schema.CLOSED_VOCAB`, the data contract is false.
+
+## 5. How the tests discriminate
+
+- **Equivalence.** Random queries are run against both engines, which must agree exactly. This covers 1,500 queries on a skewed 3,000-record set, 5 datasets of different shapes, every single-value query, and the real-format fixture CSVs.
+- **Mutants** (`tests/test_mutants.py`). Seven plausible broken engines must each fail the same equivalence check:
+  - OR across attributes instead of AND;
+  - unknown treated as a wildcard;
+  - in-place intersection that corrupts the postings;
+  - only the first value of an OR used;
+  - record 0 dropped by a truthiness check;
+  - an off-by-one build;
+  - conditions after the second ignored.
+
+  If the check ever stops catching one of them, the suite fails.
+- **Cost model.** The intersection plan must be sorted smallest-first, work must stay within (k−1)·|S_min|, the engine must exit early on an empty smallest set, and a rare query must examine fewer than n/10 elements.
+- **Data contract.** Ordering traps in the normalizers (unlighted vs lighted, non-incapacitating vs incapacitating, freezing rain vs rain), hour-bucket boundaries, the Michigan filter, ST_CASE reuse across years, duplicate handling, missing columns, header aliasing and overrides, and cache invalidation when a file changes.
+- **Analysis.** The KSI denominator must exclude unknown severity: 1 fatal, 1 none and 2 unknown gives 50%, not 25%. Facet counts must match the scan and sum to the match count. The index ranking must equal the brute-force ranking for every metric, with and without `within`.
+
+## 6. Scope notes
+
+- The Mcity Mobility Dataset Library from the proposal was dropped. ⟨FILL: why, e.g. access time or no scenario fields⟩. The proposal's fallback plan covered this: MTCF and FARS together still give two integrated sources.
+- An LLM is not part of the product.
