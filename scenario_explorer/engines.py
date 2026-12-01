@@ -99,6 +99,9 @@ class InvertedIndexEngine:
             for attribute, by_value in building.items()
         }
         self._all = frozenset(range(len(dataset)))
+        # Survey weights by record ID (all 1.0 for census sources such as FARS).
+        self.weights: list[float] = [record.weight for record in dataset]
+        self.unweighted = all(w == 1.0 for w in self.weights)
         self.build_seconds = time.perf_counter() - start
         self.last_stats = QueryStats(self.name)
 
@@ -147,6 +150,13 @@ class InvertedIndexEngine:
 
     def count(self, q: Query) -> int:
         return len(self.query(q))
+
+    def weight_of(self, ids) -> float:
+        """Sum of survey weights over ``ids``: O(1) per ID, or just len() when unweighted."""
+        if self.unweighted:
+            return float(len(ids))
+        weights = self.weights
+        return sum(weights[i] for i in ids)
 
     # -- introspection -----------------------------------------------------
     def value_counts(self, attribute: str, within: frozenset[int] | None = None) -> dict[str, int]:

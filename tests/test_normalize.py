@@ -90,7 +90,7 @@ def test_text_weather(raw, expected):
 @pytest.mark.parametrize("fn, raw, expected", [
     (nz.text_area, "Rural", "rural"), (nz.text_area, "Urban area", "urban"), (nz.text_area, "", UNKNOWN),
     (nz.text_road_class, "Interstate", "interstate_freeway"), (nz.text_road_class, "US route", "arterial"),
-    (nz.text_road_class, "City street", "local"), (nz.text_road_class, "County road", "other"),
+    (nz.text_road_class, "City street", "local"), (nz.text_road_class, "Gravel track", "other"),
     (nz.text_day_type, "Saturday", "weekend"), (nz.text_day_type, "Wed", "weekday"),
     (nz.text_day_type, "Unknown", UNKNOWN),
 ])

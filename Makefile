@@ -1,12 +1,12 @@
 PY ?= python
 
-.PHONY: install data test check bench insights app
+.PHONY: install data test check bench bench-fars insights app
 
 install:
 	$(PY) -m pip install -r requirements.txt
 
-data:            ## FARS 2015-2023 (MTCF exports go in data/raw/mtcf/ by hand, see data/README.md)
-	$(PY) scripts/download_fars.py
+data:            ## FARS + CRSS 2016-2023 into data/raw/
+	$(PY) scripts/download_data.py
 
 test:
 	$(PY) -m pytest
@@ -14,11 +14,11 @@ test:
 check:           ## falsification check on the real data
 	$(PY) -m scenario_explorer.cli check --queries 5000
 
-bench:           ## Michigan data (FARS + MTCF)
+bench:           ## all loaded data (FARS + CRSS)
 	$(PY) -m scenario_explorer.cli bench --queries 200 --out results
 
-bench-national:  ## all-states FARS, for a second scale series
-	$(PY) -m scenario_explorer.cli --all-states --only fars bench --queries 200 --out results/national
+bench-fars:      ## FARS only, a second scale series
+	$(PY) -m scenario_explorer.cli --only fars bench --queries 200 --out results/fars
 
 insights:
 	$(PY) scripts/find_insights.py

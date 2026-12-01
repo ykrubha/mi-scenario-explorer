@@ -13,7 +13,7 @@ from scenario_explorer.schema import CLOSED_VOCAB, SCENARIO_ATTRIBUTES
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def make_dataset(n: int, seed: int = 0) -> Dataset:
+def make_dataset(n: int, seed: int = 0, weighted: bool = False) -> Dataset:
     """Random records with Zipf-like skew so some values are rare and some common.
 
     Synthetic data is used ONLY to exercise the engines' contract on many shapes
@@ -27,8 +27,11 @@ def make_dataset(n: int, seed: int = 0) -> Dataset:
     drafts = []
     for i in range(n):
         draft = {a: rng.choices(CLOSED_VOCAB[a], weights[a])[0] for a in weights}
-        draft.update(source_key=f"synthetic:{i}", source=rng.choice(["fars", "mtcf"]),
+        draft.update(source_key=f"synthetic:{i}", source=rng.choice(["fars", "crss", "mtcf"]),
                      year=str(rng.choice([2019, 2020, 2021, 2022])),
+                     region=rng.choice(["northeast", "midwest", "south", "west", "unknown"]),
+                     state=rng.choice(["26", "39", "06", "unknown"]),
+                     weight=round(rng.uniform(5, 500), 2) if weighted else 1.0,
                      fatalities=rng.choice([None, 1, 1, 2, 3]))
         drafts.append(draft)
     dataset, _ = Dataset.build(drafts)

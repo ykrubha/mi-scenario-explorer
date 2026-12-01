@@ -16,7 +16,7 @@ class CrashRecord:
       * every attribute in ``schema.ATTRIBUTES`` holds a value allowed by the schema;
       * ``record_id`` is a non-negative int (its uniqueness and density are the
         Dataset's job);
-      * ``hour`` is None or 0..23; ``fatalities`` is None or >= 0.
+      * ``hour`` is None or 0..23; ``fatalities`` is None or >= 0; ``weight`` > 0.
 
     Records are immutable so the index can never drift out of sync with them.
     """
@@ -32,6 +32,9 @@ class CrashRecord:
     time_of_day: str
     day_type: str
     severity: str
+    region: str = "unknown"
+    state: str = "unknown"
+    weight: float = 1.0      # crashes this record represents (1 for census sources, CRSS case weight)
     hour: int | None = None
     fatalities: int | None = None
     county: str | None = None
@@ -46,6 +49,8 @@ class CrashRecord:
                 raise ValueError(f"{attribute}={value!r} is not in the canonical vocabulary")
         if self.hour is not None and not 0 <= self.hour <= 23:
             raise ValueError(f"hour must be 0..23 or None, got {self.hour}")
+        if not self.weight > 0:
+            raise ValueError(f"weight must be positive, got {self.weight}")
         if self.fatalities is not None and self.fatalities < 0:
             raise ValueError("fatalities cannot be negative")
 

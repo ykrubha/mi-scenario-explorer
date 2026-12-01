@@ -31,7 +31,14 @@ me after reviewing the output.
 - **Scripts.** `scripts/download_fars.py`, `scripts/find_insights.py`, and a benchmark that writes CSV, markdown and a chart.
 - **Docs.** A SPEC.md draft with ⟨FILL⟩ markers wherever a number has to come from real data.
 
-**Limits of that session:** The model's sandbox could not reach NHTSA or MTCF. All code was tested only on small hand-made fixture CSVs in the real column formats, plus synthetic records for the engine tests. The MTCF header aliases are a guess at the export format.
+**Limits of that session:** The model's sandbox could not reach NHTSA or MTCF. All code was tested only on small hand-made fixture CSVs in the real column formats, plus synthetic records for the engine tests.
+
+**Same session, later:**
+- **Real MTCF export.** I exported a Washtenaw 2023 list from MTCF and gave it to the model. It fixed the loader for the real format (a title line before the header, `Highway Class` values, "12:00 Noon") and added a fixture taken from my file.
+- **Wrong weather column.** My first export used `Weather Conditions (2004-2015)`, which is blank for 2023. The model made the loader warn about it, and I re-exported with the 2016+ column.
+- **Pagination.** We found MTCF exports only 90 rows per page (10,037 crashes for Washtenaw alone).
+- **Mcity.** I asked about switching to Mcity; the model checked and found its data is mostly camera/lidar recordings.
+- **Decision.** I chose FARS + CRSS. The model added a CRSS loader with survey weights, `state`/`region` attributes (so Michigan is a query, `state=26`, on all-states FARS), weighted KSI rates and rankings with tests that an unweighted version fails, and `scripts/download_data.py` for both datasets.
 
 **What I verified / kept / changed:** ⟨FILL after review, for example:
 - ran `make data`, exported MTCF for years …, and found the headers were … so I …;

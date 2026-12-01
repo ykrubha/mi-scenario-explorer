@@ -40,6 +40,16 @@ FARS_FUNC_SYS = {
 FARS_DAY_WEEK = {"1": "weekend", "7": "weekend", "2": "weekday", "3": "weekday",
                  "4": "weekday", "5": "weekday", "6": "weekday", "9": UNKNOWN}
 
+# ---------------------------------------------------------------- CRSS codes
+# CRSS shares WEATHER, LGT_COND, HOUR and DAY_WEEK codes with FARS.
+CRSS_MAX_SEV = {  # KABCO; 5 = injured, severity unknown; 6 = died prior to crash
+    "0": "none", "1": "possible", "2": "minor", "3": "serious", "4": "fatal",
+    "5": UNKNOWN, "6": UNKNOWN, "8": UNKNOWN, "9": UNKNOWN,
+}
+CRSS_URBANICITY = {"1": "urban", "2": "rural"}
+CRSS_INT_HWY = {"1": "interstate_freeway", "0": "non_interstate", "9": UNKNOWN}
+CRSS_REGION = {"1": "northeast", "2": "midwest", "3": "south", "4": "west"}
+
 
 def _code(raw: str | None) -> str:
     """'02' / ' 2' / '2.0' -> '2'; blank -> ''."""
@@ -187,13 +197,25 @@ def text_area(raw: str | None) -> str:
 
 
 def text_road_class(raw: str | None) -> str:
+    """Functional-class text, or MTCF "Highway Class" (a trunkline classification):
+
+    * "Interstate Route"                            -> interstate_freeway
+    * "Interstate Business Loop or Spur", "US Route", "US Business Route",
+      "Michigan Route" (other state trunklines)    -> arterial
+    * "County Road, City Street, or Unknown"         -> local  (non-trunkline roads)
+    """
     if raw is None or _is_missing_text(raw):
         return UNKNOWN
     t = raw.lower()
+    if "business" in t and ("interstate" in t or "loop" in t or "spur" in t or t.startswith("us")):
+        return "arterial"
     if "interstate" in t or "freeway" in t or "expressway" in t:
         return "interstate_freeway"
-    if "arterial" in t or "trunkline" in t or "us route" in t or "state route" in t:
+    if ("arterial" in t or "trunkline" in t or t.startswith("us ") or "us route" in t
+            or "state route" in t or "michigan route" in t or t.startswith("m-")):
         return "arterial"
+    if "county road" in t and "city street" in t:
+        return "local"
     if "collector" in t:
         return "collector"
     if "local" in t or "city street" in t:

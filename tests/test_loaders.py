@@ -11,7 +11,7 @@ from scenario_explorer.schema import UNKNOWN
 
 @pytest.fixture
 def fars(fixtures_dir):
-    loader = FarsLoader(fixtures_dir / "fars")
+    loader = FarsLoader(fixtures_dir / "fars", state="26")
     dataset, reports, duplicates = load_dataset([loader])
     return dataset, reports[0], duplicates
 
@@ -31,9 +31,13 @@ def test_fars_keeps_only_michigan(fars):
     assert {dict(r.raw)["STATE"] for r in dataset} == {"26"}
 
 
-def test_fars_all_states_keeps_ohio(fixtures_dir):
-    dataset, _, _ = load_dataset([FarsLoader(fixtures_dir / "fars", state=None)])
+def test_fars_keeps_all_states_by_default_with_state_and_region(fixtures_dir):
+    dataset, _, _ = load_dataset([FarsLoader(fixtures_dir / "fars")])
     assert len(dataset) == 11
+    by_key = {r.source_key: r for r in dataset}
+    assert (by_key["fars:2021:390001"].state, by_key["fars:2021:390001"].region) == ("39", "midwest")
+    assert (by_key["fars:2021:260001"].state, by_key["fars:2021:260001"].region) == ("26", "midwest")
+    assert all(r.weight == 1.0 for r in dataset)   # FARS is a census: each row is one crash
 
 
 def test_fars_duplicate_dropped_but_same_case_number_in_other_year_kept(fars):
@@ -126,7 +130,8 @@ def test_mtcf_bad_override(tmp_path):
 
 
 def test_combined_sources_keep_ids_dense(fixtures_dir):
-    dataset, reports, duplicates = load_sources([fixtures_dir / "fars"], [fixtures_dir / "mtcf_sample.csv"])
+    dataset, reports, duplicates = load_sources([fixtures_dir / "fars"], [fixtures_dir / "mtcf_sample.csv"],
+                                                state="26")
     assert len(dataset) == 16 and duplicates == 2 and len(reports) == 2
     assert [r.record_id for r in dataset] == list(range(16))
     assert dataset.sources() == {"fars", "mtcf"}
@@ -174,3 +179,83 @@ def test_dataset_lookup_and_prefix():
     with pytest.raises(KeyError):
         dataset[-1]           # negative indexing would silently return the last record
     assert len(dataset.prefix(3)) == 3
+
+
+def test_real_mtcf_export_format(fixtures_dir):
+    """First rows of an actual MTCF List export: title line + blank line before the header."""
+    dataset, reports, _ = load_dataset([MtcfLoader(fixtures_dir / "mtcf_real_format.csv")])
+    report = reports[0]
+    assert len(dataset) == 5 and report.rows_rejected == 0
+    first = dataset[0]
+    assert first.source_key == "mtcf:2023:2023413"
+    assert (first.road_class, first.area, first.lighting, first.severity) == ("arterial", "urban", "daylight", "none")
+    assert (first.hour, first.day_type) == (16, "weekday")
+    # The export used the 2004-2015 weather column, which is blank for 2023: flagged, not guessed.
+    assert all(r.weather == UNKNOWN for r in dataset)
+    assert any("2016+" in w for w in report.warnings)
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Interstate Route", "interstate_freeway"), ("Interstate Business Loop or Spur", "arterial"),
+    ("US Route", "arterial"), ("US Business Route", "arterial"), ("Michigan Route", "arterial"),
+    ("County Road, City Street, or Unknown", "local"),
+])
+def test_mtcf_highway_class(raw, expected):
+    from scenario_explorer.normalize import text_road_class
+    assert text_road_class(raw) == expected
+
+
+def test_noon_is_hour_12():
+    from scenario_explorer.normalize import parse_hour
+    assert parse_hour("12:00 Noon - 12:59 PM") == 12
+
+
+# ---- CRSS
+
+@pytest.fixture
+def crss(fixtures_dir):
+    from scenario_explorer.loaders import CrssLoader
+    dataset, reports, duplicates = load_dataset([CrssLoader(fixtures_dir / "crss")])
+    return dataset, reports[0], duplicates
+
+
+def test_crss_rows_weights_and_rejections(crss):
+    dataset, report, duplicates = crss
+    assert report.rows_read == 9 and report.rows_rejected == 1     # zero-weight row
+    assert duplicates == 1 and len(dataset) == 7
+    by_key = {r.source_key: r for r in dataset}
+    first = by_key["crss:2021:202100001"]
+    assert (first.weather, first.lighting, first.area, first.road_class, first.severity) == (
+        "rain", "dark_unlighted", "rural", "non_interstate", "fatal")
+    assert (first.region, first.state, first.weight, first.time_of_day, first.day_type) == (
+        "midwest", UNKNOWN, 12.5, "evening", "weekend")
+    assert by_key["crss:2021:202100002"].road_class == "interstate_freeway"
+
+
+def test_crss_severity_codes(crss):
+    dataset, _, _ = crss
+    sev = {r.source_key.rsplit(":", 1)[1]: r.severity for r in dataset}
+    assert sev["202100003"] == "serious" and sev["202200001"] == "possible"
+    assert sev["202100005"] == UNKNOWN      # 5 = injured, severity unknown: not guessed
+    assert sev["202100004"] == UNKNOWN
+
+
+def test_crss_unknown_codes(crss):
+    dataset, report, _ = crss
+    r = {x.source_key: x for x in dataset}["crss:2021:202100004"]
+    assert (r.weather, r.lighting, r.road_class, r.time_of_day) == (UNKNOWN,) * 4
+    assert report.unknown_counts["severity"] == 2
+
+
+def test_record_rejects_bad_weight_and_state():
+    with pytest.raises(ValueError):
+        CrashRecord(record_id=0, **_draft(weight=0))
+    with pytest.raises(ValueError):
+        CrashRecord(record_id=0, **_draft(state="MI"))
+    with pytest.raises(ValueError):
+        CrashRecord(record_id=0, **_draft(region="great_lakes"))
+
+
+def test_load_sources_with_crss(fixtures_dir):
+    dataset, reports, _ = load_sources([fixtures_dir / "fars"], crss=[fixtures_dir / "crss"])
+    assert dataset.sources() == {"fars", "crss"} and len(dataset) == 11 + 7

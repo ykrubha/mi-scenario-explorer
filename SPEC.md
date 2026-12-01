@@ -1,4 +1,4 @@
-# SPEC: Michigan Driving Scenario Explorer
+# SPEC: Driving Scenario Explorer (Michigan + US)
 
 > **Before submitting:** every `⟨FILL⟩` marker below is a number that must come
 > from running the code on the real data (`make check`, `make bench`, `make insights`).
@@ -8,15 +8,17 @@
 
 **Purpose.** It lets a user describe a driving scenario as a combination of
 conditions, such as *rain or snow, after dark on an unlighted road, in a rural
-area*. The system returns every Michigan crash record that matches, together with
-how severe those crashes were. Two scenarios can be compared side by side, and
-every scenario can be ranked by severity. This is the same question an
+area*. The system returns every crash record that matches, together with how
+severe those crashes were. Two scenarios can be compared side by side, every
+scenario can be ranked by severity, and Michigan's fatal crashes (`state=26`) can
+be compared with the US. This is the same question an
 autonomous-driving team asks about its operating domain: which conditions produce
 the worst outcomes when something does go wrong?
 
 **Inputs.**
-- FARS `accident.csv` files (one per year).
-- Michigan Traffic Crash Facts (MTCF) CSV exports.
+- FARS `accident.csv` files (one per year): every fatal crash in the US.
+- CRSS `accident.csv` files (one per year): a weighted national sample of police-reported crashes of every severity.
+- Optionally, a Michigan Traffic Crash Facts (MTCF) list export (section 2.4).
 - A scenario query of the form `attribute=value[|value…] …`.
 
 **Query semantics.** Values joined with `|` inside one attribute are OR'ed.
@@ -44,7 +46,9 @@ Different attributes are AND'ed. The empty query matches everything.
 - **No exposure, so no crash risk.** The KSI rate is the share of reported crashes in a scenario that killed or seriously injured someone. It describes **severity given a crash**. It does not say how *likely* a crash is in that scenario: the data contains no miles driven, so "rain is dangerous" cannot be concluded from crash counts alone.
 - **Correlation, not cause.** Rankings are associations. Speed, alcohol and seat-belt use are not controlled for.
 - **Severity is the police assessment at the scene.** "Suspected serious injury (A)" is coded by the officer, not confirmed medically.
-- **The two sources overlap.** Michigan fatal crashes appear in both FARS and MTCF. The system does not link them, so severity rates must be computed within one source. The app and CLI default to `source=mtcf` for KSI and `source=fars` for deaths per crash, and warn when a query mixes sources.
+- **The two sources overlap.** Fatal crashes appear in FARS and also, as sampled cases, in CRSS. The system does not link them, so rates must be computed within one source. The app and CLI default to `source=crss` for KSI and `source=fars` for deaths per crash, and warn when a query mixes sources.
+- **CRSS is a sample, and the intervals are approximate.** All CRSS rates use the case weights (`WEIGHT`), so they estimate national rates. The 95% intervals use the number of sample records and ignore CRSS's clustered, stratified design, so the true uncertainty is wider than shown. A correct design-based variance would need the PSU and stratum variables and is out of scope.
+- **Region, not state, for all-severity data.** CRSS publishes only the census region. Michigan-specific analysis is therefore possible for fatal crashes (FARS `state=26`) but not for all severities; the closest all-severity view is `region=midwest`.
 - **Facets have no latency guarantee for very broad scenarios.** Their cost grows with the number of matches (section 3.3).
 
 ## 2. Data contract
@@ -56,12 +60,16 @@ Different attributes are AND'ed. The empty query matches everything.
 | weather | clear, cloudy, rain, freezing_rain, sleet_hail, snow, fog, wind, other, unknown | |
 | lighting | daylight, dawn_dusk, dark_lighted, dark_unlighted, dark_unknown_lighting, other, unknown | |
 | area | urban, rural, unknown | |
-| road_class | interstate_freeway, arterial, collector, local, other, unknown | |
+| road_class | interstate_freeway, arterial, collector, local, non_interstate, other, unknown | FARS uses functional class; CRSS only has interstate yes/no (`non_interstate`). Compare road types within a source. |
+| region | northeast, midwest, south, west, unknown | Census regions; FARS derives it from the state, CRSS publishes it |
 | time_of_day | overnight 00–05, morning 06–09, midday 10–15, afternoon_rush 16–18, evening 19–23, unknown | Buckets cover the 24 hours exactly once (tested) |
 | day_type | weekday, weekend, unknown | |
 | severity | fatal (K), serious (A), minor (B), possible (C), none (O), unknown | KABCO scale; KSI = fatal ∪ serious |
-| source | fars, mtcf | |
+| source | fars, crss, mtcf | |
 | year | any 4-digit year | Open vocabulary |
+| state | 2-digit FIPS code (26 = Michigan) or unknown | Open vocabulary; FARS only (CRSS and MTCF: unknown / 26) |
+
+Every record also carries a **weight**: the number of crashes it represents. It is 1 for the census sources (FARS, MTCF) and the CRSS case weight for CRSS. Counts in the app are sample records; every rate is weighted.
 
 **Missing values.** `unknown` is an ordinary value, **not a wildcard**. A record
 whose weather was not reported matches `weather=unknown` and nothing else. This
@@ -71,8 +79,8 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
 
 ### 2.2 FARS (`FarsLoader`)
 
-- **Where.** NHTSA, `https://static.nhtsa.gov/nhtsa/downloads/FARS/<year>/National/FARS<year>NationalCSV.zip`. `scripts/download_fars.py` downloads it and keeps `accident.csv` only. Encoding is latin-1.
-- **Years.** 2015 onward. 2015 is the first year with `RUR_URB` and `FUNC_SYS`. Years loaded: ⟨FILL: e.g. 2015–2023⟩.
+- **Where.** NHTSA, `https://static.nhtsa.gov/nhtsa/downloads/FARS/<year>/National/FARS<year>NationalCSV.zip`. `scripts/download_data.py` downloads it and keeps `accident.csv` only. Encoding is latin-1.
+- **Years.** 2016–2023, the same years as CRSS. Years loaded: ⟨FILL⟩.
 - **Fields used.** `ST_CASE`, `STATE`, `YEAR`, `WEATHER` (falls back to `WEATHER1`), `LGT_COND`, `RUR_URB`, `FUNC_SYS`, `HOUR`, `DAY_WEEK`, `FATALS`, `COUNTYNAME`. A few name and location columns are kept for the detail view.
 - **Transformations.** The code tables are in `normalize.py` (`FARS_*`):
   - Codes 98 and 99 (and 8 and 9 for one-digit fields) become `unknown`.
@@ -80,16 +88,39 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
   - `HOUR` 99 becomes no hour, so `time_of_day=unknown`.
   - `DAY_WEEK` 1 (Sunday) and 7 (Saturday) are `weekend`.
   - Severity is `fatal` by definition.
-- **Filter.** `STATE == 26` (Michigan) by default. `--all-states` keeps every state; it is used only for the national scale benchmark.
+- **State and region.** Every state is loaded. Each record stores `state` (2-digit FIPS) and the census `region` derived from it, so Michigan is a query (`state=26`) rather than a load-time filter. `--michigan-only` drops other states at load time.
 - **Key.** `fars:<YEAR>:<ST_CASE>`. ST_CASE is unique only within a year, which is why the year is part of the key (tested).
 - **Assumptions.** One row per crash. The column layout matches the 2015+ Analytical User's Manual. If a required column (`ST_CASE`, `STATE`) is missing, loading fails loudly. A missing optional column makes that attribute `unknown` and is listed in the report.
-- **Measured.** ⟨FILL from `stats` load report: rows read, Michigan rows kept, unknown share per attribute⟩.
+- **Measured.** ⟨FILL from the `stats` load report: rows read, Michigan rows, unknown share per attribute⟩.
 
-### 2.3 Michigan Traffic Crash Facts (`MtcfLoader`)
+### 2.3 CRSS (`CrssLoader`)
+
+- **Where.** NHTSA, `https://static.nhtsa.gov/nhtsa/downloads/CRSS/<year>/CRSS<year>CSV.zip`, accident file only. Encoding is latin-1. CRSS starts in 2016.
+- **Fields used.** `CASENUM`, `YEAR`, `WEATHER`, `LGT_COND`, `URBANICITY`, `INT_HWY`, `HOUR`, `DAY_WEEK`, `MAX_SEV`, `REGION`, `WEIGHT`.
+- **Transformations** (`normalize.py`, `CRSS_*`; weather, lighting, hour and day codes are shared with FARS):
+  - `MAX_SEV`: 0 → none (O), 1 → possible (C), 2 → minor (B), 3 → serious (A), 4 → fatal (K). Code 5 ("injured, severity unknown"), 6 ("died prior to crash") and 9 become `unknown`. They are not guessed, and they are excluded from the KSI denominator.
+  - `URBANICITY` 1/2 → urban/rural. `REGION` 1–4 → northeast/midwest/south/west.
+  - `INT_HWY` 1 → interstate_freeway, 0 → non_interstate, 9 → unknown.
+  - The reported variables are used, not NHTSA's imputed `*_IM` versions, so missing values stay `unknown`, as in FARS.
+- **Weight.** `WEIGHT` is kept on the record. Rows without a positive weight are rejected and counted.
+- **Key.** `crss:<YEAR>:<CASENUM>`.
+- **Measured.** ⟨FILL: rows per year, sum of weights per year (estimated national crashes), unknown shares⟩.
+
+### 2.4 Michigan Traffic Crash Facts (`MtcfLoader`, optional)
+
+The proposal's main source. The MTCF Data Query Tool shows crashes in pages of 90 and exports only the current page (e.g. "Records 1 to 90 of 10,037" for Washtenaw County 2023). There was no bulk export, so per the proposal's fallback the project uses NHTSA data. The loader is kept and tested on the first rows of a real export:
 
 - **Where.** UMTRI, michigantrafficcrashfacts.org, crash-level CSV export (instructions in `data/README.md`). Encoding is UTF-8, possibly with a byte-order mark.
 - **Fields used.** Crash ID, year, weather, lighting, time of day, day of week, rural/urban, highway class, worst injury in crash, and county.
-- **Header matching.** The export's column names depend on the options chosen. The loader matches headers against an alias list: an exact match first, then a substring match, with no column used twice. An explicit JSON override (`--mtcf-columns`) takes precedence. Columns actually matched in my export: ⟨FILL⟩.
+- **Export format.** Data Query Tool → Crashes → List output → export. The file starts with a title line (e.g. "Crashes for the Year 2023 for County (Washtenaw)") and a blank line; the loader skips lines until the header row.
+- **Header matching.** Verified headers: `Crash Instance`, `Crash Year`, `Weather Conditions (2016+)`, `Lighting Conditions`, `Time of Day`, `Day of Week`, `Rural/Urban Area (2016+)`, `Highway Class`, `Worst Injury in Crash`, `County`. The loader matches headers against an alias list: an exact match first, then a substring match, with no column used twice. An explicit JSON override (`--mtcf-columns`) takes precedence. If the export uses `Weather Conditions (2004-2015)`, which is blank ("Uncoded & Errors") for 2016+ crashes, the load report prints a warning.
+- **Road type is not the same measure in both sources.** MTCF `Highway Class` is a *trunkline* classification, not FHWA functional class:
+  - `Interstate Route` → interstate_freeway;
+  - `Interstate Business Loop or Spur`, `US Route`, `US Business Route` and `Michigan Route` → arterial (state trunklines);
+  - `County Road, City Street, or Unknown` → local (non-trunkline roads, which includes some major county roads and some unknowns).
+
+  So `road_class` is comparable *within* a source, and only approximately *across* sources.
+- **Time of day.** `Time of Day` is an hour band such as "4:00 PM - 4:59 PM" or "12:00 Noon - 12:59 PM", parsed to the starting hour.
 - **Transformations.** Keyword rules in `normalize.py` (`text_*`). The order of the checks is part of the contract and is tested:
   - "Non-incapacitating" is `minor`, not `serious`.
   - "Dark – unlighted" is `dark_unlighted`, not `dark_lighted`.
@@ -99,9 +130,8 @@ caught (`tests/test_mutants.py::UnknownIsWildcard`).
   - Unrecognised non-empty text becomes `other` and is counted in the report.
 - **Rows rejected.** Rows with no valid 4-digit year are rejected and counted.
 - **Key.** `mtcf:<year>:<crash id>`. Repeated IDs across export files are dropped (the first one is kept) and counted.
-- **Measured.** ⟨FILL: rows, years, unknown share per attribute, and the top unmapped values⟩.
 
-### 2.4 Record and dataset invariants (`records.py`)
+### 2.5 Record and dataset invariants (`records.py`)
 
 - `CrashRecord` is immutable (a frozen dataclass), and its constructor rejects any non-canonical value. This prevents the index from drifting out of sync with the records.
 - `Dataset` guarantees `records[i].record_id == i` (dense IDs, so ID lookup is O(1)), and unique `source_key`s. Negative or out-of-range IDs raise `KeyError`. They never wrap around, which is tested.
@@ -122,14 +152,14 @@ Postings are `frozenset`s, so a query cannot corrupt the index. The broken versi
 of this, intersecting in place with `&=`, is a classic bug. A test catches it
 (`MutatesPostings`).
 
-### 3.2 Complexity (n records, a = 9 indexed attributes, k conditions, Sᵢ = candidate set i, M = result)
+### 3.2 Complexity (n records, a = 11 indexed attributes, k conditions, Sᵢ = candidate set i, M = result)
 
 | Operation | Full scan | Inverted index |
 |---|---|---|
 | Build | none | O(n·a) time, O(n·a) IDs of memory |
 | Single-value lookup | O(n) | O(1) to get the posting |
 | k-condition query | O(n·k) | O(Σ unions + k log k + Σᵢ≥₂ min(\|acc\|, \|Sᵢ\|)) ≤ O(k·\|S_min\|) when every condition has one value |
-| Facet counts for a scenario | O(n·a), one pass | O(\|M\| + Σ_values min(\|M\|, \|P_v\|)) ≤ O(V·\|M\|), V ≈ 41 values |
+| Facet counts for a scenario | O(n·a), one pass | O(\|M\| + Σ_values min(\|M\|, \|P_v\|)) ≤ O(V·\|M\|), V ≈ 42 values |
 | Rank all 1–2 condition scenarios | O(n·C), one group-by pass with C = 21 attribute combos | O(Σ over ≈ 300 scenarios of min(\|P_a\|, \|P_b\|)) |
 | ID lookup | O(1) | O(1) |
 
@@ -149,8 +179,8 @@ conditions (fog, freezing rain, dawn/dusk, sleet). Those are exactly the
 scenarios an AV engineer cares about.
 
 **The case the alternative cannot handle: interactive drill-down at full Michigan scale.**
-- **What drill-down needs.** Every time the user adds a filter, the app recomputes facet counts for about 41 values. An interactive tool needs that to stay under a **100 ms budget**.
-- **Why the scan can't meet it.** The scan's facet pass is O(n·a). It exceeds the budget at ⟨FILL: n where scan median > 100 ms, from `results/benchmark.md`⟩ records, below the size of the full MTCF dataset (⟨FILL⟩ records).
+- **What drill-down needs.** Every time the user adds a filter, the app recomputes facet counts for about 42 values. An interactive tool needs that to stay under a **100 ms budget**.
+- **Why the scan can't meet it.** The scan's facet pass is O(n·a). It exceeds the budget at ⟨FILL: n where scan median > 100 ms, from `results/benchmark.md`⟩ records, below the size of the full FARS + CRSS dataset (⟨FILL⟩ records).
 - **What the index costs.** Facet cost depends on |M|, the size of the current scenario, so the index stays within budget for any scenario with up to ⟨FILL⟩ matches.
 
 **Where the gap shrinks (stated honestly).**
@@ -159,7 +189,7 @@ scenarios an AV engineer cares about.
 - **Build cost.** Building the index costs ⟨FILL⟩ s and ⟨FILL⟩ MB at full size. It repays itself after ⟨FILL⟩ queries ("Queries to repay build" column). A one-off question is cheaper with the scan.
 
 **Bottleneck.** At full scale, the bottleneck is memory, not query time. Each ID
-is stored once per attribute (9×), as a Python int inside a hash set, at roughly
+is stored once per attribute (11×), as a Python int inside a hash set, at roughly
 40–50 bytes each. **Next step (not implemented):** a bitmap index, using one
 Python `int` per value as an n-bit set. It would cut memory to about V·n/8 bytes
 (≈ 6 MB per million records). Facet counts would become `(m & p).bit_count()`,
@@ -199,9 +229,15 @@ Secondary, also checkable:
   If the check ever stops catching one of them, the suite fails.
 - **Cost model.** The intersection plan must be sorted smallest-first, work must stay within (k−1)·|S_min|, the engine must exit early on an empty smallest set, and a rare query must examine fewer than n/10 elements.
 - **Data contract.** Ordering traps in the normalizers (unlighted vs lighted, non-incapacitating vs incapacitating, freezing rain vs rain), hour-bucket boundaries, the Michigan filter, ST_CASE reuse across years, duplicate handling, missing columns, header aliasing and overrides, and cache invalidation when a file changes.
+- **Survey weights.** One serious crash weighted 10 and one no-injury crash weighted 990 must give a KSI rate of 1%, not 50%. Weighted rates must match a by-hand computation, and the index ranking must equal the brute-force ranking on weighted data.
+- **CRSS codes.** `MAX_SEV` 5 ("injured, severity unknown") becomes unknown, zero-weight rows are rejected, and `INT_HWY` maps to interstate / non-interstate.
 - **Analysis.** The KSI denominator must exclude unknown severity: 1 fatal, 1 none and 2 unknown gives 50%, not 25%. Facet counts must match the scan and sum to the match count. The index ranking must equal the brute-force ranking for every metric, with and without `within`.
 
 ## 6. Scope notes
 
-- The Mcity Mobility Dataset Library from the proposal was dropped. ⟨FILL: why, e.g. access time or no scenario fields⟩. The proposal's fallback plan covered this: MTCF and FARS together still give two integrated sources.
+- **Data sources changed from the proposal, following its own risk plan.**
+  - *Michigan Traffic Crash Facts* exports only 90 records per page (section 2.4), so a statewide dataset was not obtainable in time. The proposal named NHTSA data as the fallback for exactly this case.
+  - *Mcity Mobility Dataset Library*: its driving datasets are mainly sensor recordings (camera, lidar) from Ann Arbor and the Mcity test facility, not tabular records with weather, lighting and road-type fields. Using them would have meant building a labeling pipeline, which is outside this project's DS&A focus.
+  - *Result:* two integrated NHTSA sources. FARS (census of fatal crashes, all states, with state-level Michigan analysis) and CRSS (weighted sample of all severities) share one canonical schema.
+- **Data-access difficulty handled:** survey weights, two coding schemes mapped to one vocabulary, an overlap between sources, and the MTCF pagination limit (documented and tested on a real export).
 - An LLM is not part of the product.

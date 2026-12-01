@@ -71,6 +71,14 @@ def selectivity_class(smallest: int, n: int) -> str:
     return "common (>=10%)"
 
 
+def order_by_year(dataset: Dataset) -> Dataset:
+    """Same records, renumbered so that each year's crashes (from every source) are
+    contiguous. Prefixes of the result are then "the first k years" of all data."""
+    from dataclasses import replace
+    ordered = sorted(dataset, key=lambda r: (r.year, r.source, r.record_id))
+    return Dataset(replace(r, record_id=i) for i, r in enumerate(ordered))
+
+
 def default_sizes(dataset: Dataset) -> list[tuple[str, int]]:
     """(label, n) pairs: cumulative years if >= 2 years, else fractions."""
     years = []
@@ -147,7 +155,9 @@ def measure_index_memory(dataset: Dataset) -> float:
 def run_benchmark(dataset: Dataset, sizes: list[tuple[str, int]] | None = None,
                   n_queries: int = 200, repeats: int = 3, seed: int = 507,
                   facet_queries: int = 30, progress=print) -> tuple[list[QueryTiming], list[SizeSummary]]:
-    sizes = sizes or default_sizes(dataset)
+    if sizes is None:
+        dataset = order_by_year(dataset)
+        sizes = default_sizes(dataset)
     workload = make_workload(dataset, n_queries, seed)
     timings: list[QueryTiming] = []
     summaries: list[SizeSummary] = []

@@ -20,7 +20,10 @@ from scenario_explorer.query import Query
 from scenario_explorer.schema import CLOSED_VOCAB, SCENARIO_ATTRIBUTES, UNKNOWN
 
 BLUE, ORANGE = "#257de0", "#f47230"   # categorical slots 1 and 2 (validated palette)
+STATE_NAMES = {"26": "Michigan", "39": "Ohio", "18": "Indiana", "17": "Illinois", "55": "Wisconsin",
+               "06": "California", "48": "Texas", "12": "Florida", "36": "New York"}
 LABELS = {
+    "region": "Region", "state": "State (FARS only)",
     "weather": "Weather", "lighting": "Lighting", "area": "Rural / urban", "road_class": "Road type",
     "time_of_day": "Time of day", "day_type": "Day", "severity": "Worst injury", "source": "Source",
 }
@@ -30,27 +33,34 @@ st.set_page_config(page_title="Michigan Driving Scenario Explorer", page_icon="�
 
 
 # ------------------------------------------------------------------ data
+def _has_accident_files(folder: str) -> bool:
+    root = Path(folder) if folder else None
+    return bool(root and root.exists() and any(p.name.lower() == "accident.csv" for p in root.rglob("*")))
+
+
 @st.cache_resource(show_spinner="Loading crash records and building the index…")
-def load(fars_dir: str, mtcf_dir: str, all_states: bool):
-    fars = [Path(fars_dir)] if fars_dir and Path(fars_dir).exists() and any(Path(fars_dir).rglob("*.[cC][sS][vV]")) else []
+def load(fars_dir: str, crss_dir: str, mtcf_dir: str, michigan_only: bool):
+    fars = [Path(fars_dir)] if _has_accident_files(fars_dir) else []
+    crss = [Path(crss_dir)] if _has_accident_files(crss_dir) else []
     mtcf = sorted(Path(mtcf_dir).glob("*.csv")) if mtcf_dir and Path(mtcf_dir).exists() else []
-    if not fars and not mtcf:
+    if not fars and not crss and not mtcf:
         return None
-    dataset, reports, duplicates = load_sources_cached(fars, mtcf, state=None if all_states else "26")
+    dataset, reports, duplicates = load_sources_cached(fars, mtcf, state="26" if michigan_only else None, crss=crss)
     return dataset, reports, duplicates, InvertedIndexEngine(dataset), FullScanEngine(dataset)
 
 
 with st.sidebar:
     st.header("Data")
-    fars_dir = st.text_input("FARS folder (accident.csv files)", "data/raw/fars")
-    mtcf_dir = st.text_input("Michigan Traffic Crash Facts exports folder", "data/raw/mtcf")
-    all_states = st.checkbox("FARS: keep all states (scale testing)", value=False)
+    fars_dir = st.text_input("FARS folder (fatal crashes, census)", "data/raw/fars")
+    crss_dir = st.text_input("CRSS folder (all severities, weighted sample)", "data/raw/crss")
+    mtcf_dir = st.text_input("Optional: Michigan Traffic Crash Facts exports", "data/raw/mtcf")
+    michigan_only = st.checkbox("FARS: load Michigan crashes only", value=False,
+                                help="Off: every state is loaded and you can filter State = Michigan.")
 
-loaded = load(fars_dir, mtcf_dir, all_states)
+loaded = load(fars_dir, crss_dir, mtcf_dir, michigan_only)
 st.title("Michigan Driving Scenario Explorer")
 if loaded is None:
-    st.warning("No data found. Run `python scripts/download_fars.py` and/or put MTCF CSV exports in "
-               "`data/raw/mtcf/`, then reload. See data/README.md.")
+    st.warning("No data found. Run `python scripts/download_data.py`, then reload. See data/README.md.")
     st.stop()
 dataset, reports, duplicates, index, scan = loaded
 sources = sorted(dataset.sources())
@@ -62,14 +72,22 @@ def scenario_builder(key: str, defaults: dict | None = None) -> Query:
     """Multiselects for each attribute -> Query. Empty multiselect = no condition."""
     defaults = defaults or {}
     conditions = {}
-    attrs = list(SCENARIO_ATTRIBUTES) + (["source"] if len(sources) > 1 else [])
-    cols = st.columns(len(attrs))
-    for col, attribute in zip(cols, attrs):
-        options = [v for v in CLOSED_VOCAB[attribute] if v in index.postings[attribute]]
-        chosen = col.multiselect(LABELS[attribute], options, default=[v for v in defaults.get(attribute, []) if v in options],
-                                 format_func=PRETTY, key=f"{key}-{attribute}")
-        if chosen:
-            conditions[attribute] = chosen
+    attrs = list(SCENARIO_ATTRIBUTES)
+    location = ["region", "state"] + (["source"] if len(sources) > 1 else [])
+    for row in (attrs, location):
+        cols = st.columns(len(attrs))
+        for col, attribute in zip(cols, row):
+            if attribute == "state":
+                options = sorted(v for v in index.postings["state"] if v != UNKNOWN)
+                fmt = lambda v: f"{STATE_NAMES.get(v, 'FIPS ' + v)}"  # noqa: E731
+            else:
+                options = [v for v in CLOSED_VOCAB[attribute] if v in index.postings[attribute]]
+                fmt = PRETTY
+            chosen = col.multiselect(LABELS[attribute], options,
+                                     default=[v for v in defaults.get(attribute, []) if v in options],
+                                     format_func=fmt, key=f"{key}-{attribute}")
+            if chosen:
+                conditions[attribute] = chosen
     return Query.of(conditions)
 
 
@@ -79,7 +97,10 @@ def pct(x):
 
 def metric_row(s: analysis.ScenarioSummary):
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Matching crashes", f"{s.count:,}")
+    weighted = abs(s.estimated_crashes - s.count) > 0.5
+    c1.metric("Matching crashes", f"{s.count:,}",
+              help=f"Sample records. After CRSS survey weighting these represent about {s.estimated_crashes:,.0f} crashes."
+              if weighted else None)
     c2.metric("Share of all crashes", pct(s.share_of_dataset))
     low, high = s.ksi_interval
     c3.metric("Killed or seriously injured", pct(s.ksi_rate),
@@ -128,9 +149,11 @@ with tab_explore:
 with tab_compare:
     st.subheader("Two scenarios side by side")
     st.markdown("**Scenario A**")
-    qa = scenario_builder("A", {"weather": ["rain", "snow"], "lighting": ["dark_unlighted"], "area": ["rural"]})
+    qa = scenario_builder("A", {"weather": ["rain", "snow"], "lighting": ["dark_unlighted"], "area": ["rural"],
+                                "source": ["crss"]})
     st.markdown("**Scenario B**")
-    qb = scenario_builder("B", {"weather": ["clear"], "lighting": ["daylight"], "road_class": ["interstate_freeway"]})
+    qb = scenario_builder("B", {"weather": ["clear"], "lighting": ["daylight"], "road_class": ["interstate_freeway"],
+                                "source": ["crss"]})
     sa, sb = analysis.compare(index, qa, qb)
     left, right = st.columns(2)
     with left:
@@ -166,7 +189,7 @@ with tab_rank:
     metric = c1.selectbox("Outcome", ["ksi_rate", "deaths_per_crash", "count"],
                           format_func={"ksi_rate": "Killed or seriously injured rate", "deaths_per_crash": "Deaths per fatal crash",
                                        "count": "Number of crashes"}.get)
-    default_source = "fars" if metric == "deaths_per_crash" else "mtcf"
+    default_source = "fars" if metric == "deaths_per_crash" else ("crss" if "crss" in sources else "mtcf")
     within_source = c2.selectbox("Within source", sources, index=sources.index(default_source) if default_source in sources else 0)
     min_support = c3.number_input("Minimum crashes per scenario", 10, 100_000, 300, step=50)
     depth = c4.radio("Conditions per scenario", [1, 2], index=1, horizontal=True)
@@ -174,7 +197,7 @@ with tab_rank:
     ranked = analysis.rank_scenarios(index, metric, int(min_support), depth, Query.of(source=within_source), top=25)
     took = time.perf_counter() - t0
     if metric == "ksi_rate" and within_source == "fars":
-        st.warning("Every FARS crash is fatal, so the KSI rate is 100% everywhere. Use MTCF data for this outcome.")
+        st.warning("Every FARS crash is fatal, so the KSI rate is 100% everywhere. Use CRSS for this outcome.")
     if ranked:
         fmt = {"ksi_rate": pct, "deaths_per_crash": lambda v: f"{v:.2f}", "count": lambda v: f"{v:,.0f}"}[metric]
         st.caption(f"Ranked every scenario with ≥{min_support} crashes in {took:.2f}s using posting-list intersections. "
@@ -232,6 +255,8 @@ with tab_data:
     st.write(f"Duplicate crash keys dropped: **{duplicates:,}**")
     for report in reports:
         st.code(report.summary(), language=None)
-    unknown = pd.DataFrame([{"attribute": LABELS.get(a, a), "unknown share": len(index.postings[a].get(UNKNOWN, ())) / len(dataset)}
-                            for a in list(SCENARIO_ATTRIBUTES) + ["severity"]])
+    unknown = pd.DataFrame([{"attribute": LABELS.get(a, a), "source": src,
+                             "unknown share": len(index.postings[a].get(UNKNOWN, frozenset()) & index.postings["source"][src])
+                             / len(index.postings["source"][src])}
+                            for src in sources for a in list(SCENARIO_ATTRIBUTES) + ["severity", "region"]])
     st.dataframe(unknown.style.format({"unknown share": "{:.1%}"}), hide_index=True)

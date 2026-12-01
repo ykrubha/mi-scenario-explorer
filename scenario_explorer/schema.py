@@ -9,7 +9,8 @@ Design rules (these are part of the data contract in SPEC.md):
 * ``unknown`` is an ordinary value, not a wildcard. A record whose weather was
   not reported does NOT match ``weather=rain``; it only matches ``weather=unknown``.
 * Closed attributes have a fixed vocabulary; any other value is rejected.
-* ``year`` is an open attribute: any four-digit year string is allowed.
+* ``year`` (any four-digit year) and ``state`` (two-digit FIPS code, e.g. "26" =
+  Michigan, or ``unknown``) are open attributes.
 """
 
 from __future__ import annotations
@@ -26,14 +27,15 @@ CLOSED_VOCAB: dict[str, tuple[str, ...]] = {
         "dark_unknown_lighting", "other", UNKNOWN,
     ),
     "area": ("urban", "rural", UNKNOWN),
-    "road_class": ("interstate_freeway", "arterial", "collector", "local", "other", UNKNOWN),
+    "road_class": ("interstate_freeway", "arterial", "collector", "local", "non_interstate", "other", UNKNOWN),
+    "region": ("northeast", "midwest", "south", "west", UNKNOWN),
     "time_of_day": ("overnight", "morning", "midday", "afternoon_rush", "evening", UNKNOWN),
     "day_type": ("weekday", "weekend", UNKNOWN),
     "severity": ("fatal", "serious", "minor", "possible", "none", UNKNOWN),
-    "source": ("fars", "mtcf"),
+    "source": ("fars", "crss", "mtcf"),
 }
 
-OPEN_ATTRIBUTES: tuple[str, ...] = ("year",)
+OPEN_ATTRIBUTES: tuple[str, ...] = ("year", "state")  # state = 2-digit FIPS code or "unknown"
 
 ATTRIBUTES: tuple[str, ...] = tuple(CLOSED_VOCAB) + OPEN_ATTRIBUTES
 
@@ -63,6 +65,8 @@ def is_valid_value(attribute: str, value: str) -> bool:
         return value in CLOSED_VOCAB[attribute]
     if attribute == "year":
         return len(value) == 4 and value.isdigit()
+    if attribute == "state":
+        return value == UNKNOWN or (len(value) == 2 and value.isdigit())
     return False
 
 
@@ -71,3 +75,14 @@ def values_for(attribute: str) -> tuple[str, ...]:
     if attribute not in CLOSED_VOCAB:
         raise KeyError(f"{attribute!r} has no fixed vocabulary")
     return CLOSED_VOCAB[attribute]
+
+
+# Census regions by state FIPS code (FARS has the state; CRSS only has the region).
+_REGION_STATES = {
+    "northeast": "09 23 25 33 44 50 34 36 42",
+    "midwest": "17 18 26 39 55 19 20 27 29 31 38 46",
+    "south": "10 11 12 13 24 37 45 51 54 01 21 28 47 05 22 40 48",
+    "west": "04 08 16 30 32 35 49 56 02 06 15 41 53",
+}
+STATE_REGION: dict[str, str] = {fips: region for region, codes in _REGION_STATES.items() for fips in codes.split()}
+MICHIGAN = "26"

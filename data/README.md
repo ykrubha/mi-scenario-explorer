@@ -1,50 +1,51 @@
 # Getting the data
 
-Raw data is not committed (see `.gitignore`). Two sources, both public.
-
-## 1. FARS (NHTSA Fatality Analysis Reporting System): automatic
+Raw data is not committed (see `.gitignore`). Both sources are public NHTSA files,
+and one command downloads them:
 
 ```bash
-python scripts/download_fars.py            # 2015-2023, about 9 zips of 30-60 MB
+python scripts/download_data.py          # FARS + CRSS, 2016-2023 (16 zips, 25-60 MB each)
 ```
 
-This writes `data/raw/fars/<year>/accident.csv`. One row per fatal crash, all
-states; the loader keeps Michigan (STATE = 26) unless you pass `--all-states`.
-If the download URL has moved, download `FARS<year>NationalCSV.zip` by hand from
-https://www.nhtsa.gov/file-downloads?p=nhtsa/downloads/FARS/ and run
-`python scripts/download_fars.py --from-zips <folder>`.
+This writes:
 
-## 2. Michigan Traffic Crash Facts (UMTRI): manual export
-
-All police-reported Michigan crashes, all severities. From
-https://www.michigantrafficcrashfacts.org use the data query tool, pick crash-level
-data, choose a year range, and include at least these columns:
-
-| Needed for | Column to include (name in the export may differ slightly) |
-|---|---|
-| unique key | Crash Instance / Crash ID |
-| year | Crash Year |
-| weather | Weather Conditions |
-| lighting | Lighting Conditions |
-| time of day | Time of Day (or crash hour) |
-| weekday/weekend | Day of Week |
-| rural / urban | Rural/Urban Area |
-| road type | Highway Class (or functional class) |
-| severity | Worst Injury in Crash |
-| (optional) | County |
-
-Save each export as CSV in `data/raw/mtcf/` (any file name ending `.csv`). If the
-tool limits rows per export, export one year per file; the loader reads them all
-and drops repeated Crash IDs.
-
-**Check the headers once:** run `python -m scenario_explorer.cli stats`. The load
-report lists any attribute whose column it could not find ("missing columns") and
-any text it could not decode ("unmapped raw values"). If a header was not matched,
-write `data/mtcf_columns.json`, for example
-
-```json
-{"key": "Crash Instance", "weather": "Weather Conditions (2016+)", "severity": "Worst Injury in Crash"}
+```
+data/raw/fars/<year>/accident.csv   # FARS: every fatal crash in the US (census), one row per crash
+data/raw/crss/<year>/accident.csv   # CRSS: a weighted national sample of police-reported crashes, every severity
 ```
 
-and pass `--mtcf-columns data/mtcf_columns.json`. Record what you found in the
-SPEC.md data contract.
+Only `accident.csv` is kept from each zip. The zips are deleted after extraction.
+
+Options:
+- `--dataset fars` or `--dataset crss` downloads only one of the two.
+- `--years 2021 2022` downloads only those years.
+- `--keep-zips` keeps the zip files.
+
+If NHTSA moves the files, download `FARS<year>NationalCSV.zip` and `CRSS<year>CSV.zip`
+by hand from https://www.nhtsa.gov/file-downloads?p=nhtsa/downloads/ and run
+`python scripts/download_data.py --from-zips ~/Downloads`.
+
+## Check the load
+
+```bash
+python -m scenario_explorer.cli stats --by source region severity
+```
+
+The report at the top shows, for each source:
+- rows read and kept;
+- rows rejected (e.g. CRSS rows without a weight);
+- missing columns;
+- the share of `unknown` values per attribute;
+- any codes the loader did not recognize.
+
+Copy those numbers into the data contract in SPEC.md.
+
+## Why not Michigan Traffic Crash Facts?
+
+The proposal planned to use MTCF as the main source. The MTCF Data Query Tool
+lists crashes in pages of 90 records, and its CSV export saves only the current
+page. Washtenaw County alone has 10,037 crashes in 2023 (112 pages), and the state
+has about 290,000 per year. A bulk export was not available in the time left, so,
+following the proposal's fallback plan, the project uses NHTSA data. The MTCF
+loader still works for a page export placed in `data/raw/mtcf/`; it is tested on
+the first rows of a real export.

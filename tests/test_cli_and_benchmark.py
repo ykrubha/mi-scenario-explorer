@@ -42,9 +42,13 @@ def test_cli_reports_bad_input(fixtures_dir, capsys):
 
 def test_default_sizes_follow_years():
     dataset = make_dataset(400, seed=3)
-    # make_dataset years are shuffled, so it falls back to fractions
-    labels = [label for label, _ in benchmark.default_sizes(dataset)]
-    assert labels == ["10%", "25%", "50%", "100%"]
+    # unordered years fall back to fractions ...
+    assert [label for label, _ in benchmark.default_sizes(dataset)] == ["10%", "25%", "50%", "100%"]
+    # ... and after re-ordering by year, sizes are cumulative years
+    ordered = benchmark.order_by_year(dataset)
+    assert [r.record_id for r in ordered] == list(range(400))
+    assert sorted(r.source_key for r in ordered) == sorted(r.source_key for r in dataset)
+    assert benchmark.default_sizes(ordered)[-1] == ("2019-2022", 400)
 
 
 def test_selectivity_class():
@@ -62,7 +66,9 @@ def test_workload_is_seeded():
 def test_benchmark_writes_outputs(tmp_path):
     dataset = make_dataset(1500, seed=2)
     timings, summaries = benchmark.run_benchmark(dataset, n_queries=30, repeats=1, progress=lambda *_: None)
-    assert [s.n for s in summaries] == [150, 375, 750, 1500]
+    # records are re-ordered by year, so the sizes are cumulative years 2019, 2019-2020, ...
+    assert [s.size_label for s in summaries] == ["2019", "2019-2020", "2019-2021", "2019-2022"]
+    assert summaries[-1].n == 1500 and [s.n for s in summaries] == sorted(s.n for s in summaries)
     assert len(timings) == 30 * 4
     paths = benchmark.write_outputs(timings, summaries, tmp_path)
     assert all(p.exists() for p in paths.values())
@@ -91,7 +97,7 @@ def test_download_script_extracts_accident_csv(tmp_path):
     import importlib.util
     import zipfile
     from pathlib import Path
-    spec = importlib.util.spec_from_file_location("dl", Path(__file__).parents[1] / "scripts" / "download_fars.py")
+    spec = importlib.util.spec_from_file_location("dl", Path(__file__).parents[1] / "scripts" / "download_data.py")
     dl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dl)
     zip_path = tmp_path / "FARS2021NationalCSV.zip"
@@ -101,3 +107,27 @@ def test_download_script_extracts_accident_csv(tmp_path):
     target = dl.extract_accident(zip_path, 2021, tmp_path / "out")
     assert target == tmp_path / "out" / "2021" / "accident.csv"
     assert target.read_text().startswith("STATE,ST_CASE")
+
+
+def test_download_urls_follow_nhtsa_layout():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("dl2", Path(__file__).parents[1] / "scripts" / "download_data.py")
+    dl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dl)
+    assert dl.DATASETS["crss"][0].format(year=2022) == \
+        "https://static.nhtsa.gov/nhtsa/downloads/CRSS/2022/CRSS2022CSV.zip"
+    assert dl.DATASETS["fars"][0].format(year=2022).endswith("/FARS/2022/National/FARS2022NationalCSV.zip")
+
+
+def test_cli_with_crss(fixtures_dir, capsys):
+    base = ["--quiet", "--no-cache", "--fars", str(fixtures_dir / "fars"), "--crss", str(fixtures_dir / "crss")]
+    assert main(base + ["query", "source=crss area=rural"]) == 0
+    out = capsys.readouterr().out
+    assert "crashes: 3 records" in out and "after survey weighting" in out
+    assert main(base + ["query", "source=fars state=26"]) == 0
+    assert "crashes: 9 records" in capsys.readouterr().out
+    assert main(base + ["--michigan-only", "query", "source=fars"]) == 0
+    assert "crashes: 9 records" in capsys.readouterr().out
+    assert main(base + ["rank", "--min-support", "1"]) == 0
+    assert "source=crss" in capsys.readouterr().err   # ranking defaults to the all-severity source

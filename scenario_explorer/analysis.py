@@ -30,11 +30,22 @@ METRICS = ("ksi_rate", "deaths_per_crash", "count")
 EXCLUDED_VALUES = frozenset({UNKNOWN, "other"})
 
 
-def wilson_interval(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]:
+def wilson_interval(successes: float, trials: float, z: float = 1.96) -> tuple[float, float]:
     """95% Wilson score interval for a proportion (stable for small counts)."""
     if trials == 0:
         return (0.0, 0.0)
-    p = successes / trials
+    return wilson_from_rate(successes / trials, trials, z)
+
+
+def wilson_from_rate(p: float, trials: float, z: float = 1.96) -> tuple[float, float]:
+    """Wilson interval for an observed rate ``p`` from ``trials`` records.
+
+    For weighted CRSS data ``p`` is the weighted rate and ``trials`` the number of
+    sample records, which ignores the CRSS design effect (clustering, strata):
+    the interval is a rough lower bound on the true uncertainty (see SPEC.md).
+    """
+    if trials == 0:
+        return (0.0, 0.0)
     denom = 1 + z * z / trials
     centre = (p + z * z / (2 * trials)) / denom
     half = z * math.sqrt(p * (1 - p) / trials + z * z / (4 * trials * trials)) / denom
@@ -43,6 +54,9 @@ def wilson_interval(successes: int, trials: int, z: float = 1.96) -> tuple[float
 
 @dataclass(frozen=True)
 class ScenarioSummary:
+    """One scenario's results. Counts are sample records; ``*_weight`` fields are
+    weighted (estimated crashes), and every rate uses the weights."""
+
     query: Query
     count: int
     share_of_dataset: float
@@ -52,15 +66,19 @@ class ScenarioSummary:
     deaths: int
     crashes_with_death_count: int
     example_ids: tuple[int, ...]
+    estimated_crashes: float = 0.0
+    ksi_weight: float = 0.0
+    known_weight: float = 0.0
 
     @property
     def ksi_rate(self) -> float | None:
-        """Share of crashes with known severity that were fatal or serious; None if none known."""
-        return self.ksi / self.known_severity if self.known_severity else None
+        """Weighted share of crashes with known severity that were fatal or serious; None if none known."""
+        return self.ksi_weight / self.known_weight if self.known_weight else None
 
     @property
     def ksi_interval(self) -> tuple[float, float]:
-        return wilson_interval(self.ksi, self.known_severity)
+        rate = self.ksi_rate
+        return wilson_from_rate(rate, self.known_severity) if rate is not None else (0.0, 0.0)
 
     @property
     def deaths_per_crash(self) -> float | None:
@@ -71,9 +89,15 @@ def summarize_ids(dataset: Dataset, query: Query, ids: Iterable[int], examples: 
     ids = sorted(ids)
     severity = Counter()
     deaths = with_deaths = 0
+    total_w = ksi_w = known_w = 0.0
     for rid in ids:
         record = dataset[rid]
         severity[record.severity] += 1
+        total_w += record.weight
+        if record.severity != UNKNOWN:
+            known_w += record.weight
+            if record.severity in KSI:
+                ksi_w += record.weight
         if record.fatalities is not None:
             deaths += record.fatalities
             with_deaths += 1
@@ -88,6 +112,9 @@ def summarize_ids(dataset: Dataset, query: Query, ids: Iterable[int], examples: 
         deaths=deaths,
         crashes_with_death_count=with_deaths,
         example_ids=tuple(ids[:examples]),
+        estimated_crashes=total_w,
+        ksi_weight=ksi_w,
+        known_weight=known_w,
     )
 
 
@@ -101,13 +128,14 @@ def compare(engine, a: Query, b: Query) -> tuple[ScenarioSummary, ScenarioSummar
 
 
 def overlap_warning(engine, query: Query) -> str | None:
-    """FARS Michigan crashes are also in MTCF, so mixing sources double-counts fatal crashes."""
+    """Fatal crashes are in FARS and also in CRSS/MTCF, so mixing sources double-counts them."""
     if "source" in query.as_dict():
         return None
     sources = engine.dataset.sources()
-    if {"fars", "mtcf"} <= sources:
-        return ("both FARS and MTCF are loaded and Michigan fatal crashes appear in both; "
-                "add source=mtcf for severity rates or source=fars for deaths per crash")
+    if len(sources) > 1:
+        severity_source = "crss" if "crss" in sources else "mtcf"
+        return (f"{', '.join(sorted(sources))} are loaded together and fatal crashes appear in more than one; "
+                f"add source={severity_source} for severity rates or source=fars for deaths per crash")
     return None
 
 
@@ -135,17 +163,18 @@ class RankedScenario:
         return self.value / self.baseline if self.baseline else None
 
 
-def _metric(dataset: Dataset, metric: str, ids: frozenset[int], ksi_ids: frozenset[int],
+def _metric(index: InvertedIndexEngine, metric: str, ids: frozenset[int], ksi_ids: frozenset[int],
             known_ids: frozenset[int]) -> tuple[float | None, float | None, float | None]:
+    dataset = index.dataset
     if metric == "count":
         return float(len(ids)), None, None
     if metric == "ksi_rate":
-        known = len(ids & known_ids)
+        known = ids & known_ids
         if not known:
             return None, None, None
-        hits = len(ids & ksi_ids)
-        low, high = wilson_interval(hits, known)
-        return hits / known, low, high
+        rate = index.weight_of(ids & ksi_ids) / index.weight_of(known)
+        low, high = wilson_from_rate(rate, len(known))
+        return rate, low, high
     if metric == "deaths_per_crash":
         values = [dataset[r].fatalities for r in ids if dataset[r].fatalities is not None]
         return (sum(values) / len(values), None, None) if values else (None, None, None)
@@ -179,7 +208,7 @@ def rank_scenarios(
     sev = index.postings["severity"]
     ksi_ids = frozenset().union(*(sev.get(s, frozenset()) for s in KSI)) & population
     known_ids = population - sev.get(UNKNOWN, frozenset())
-    baseline, _, _ = _metric(dataset, metric, population, ksi_ids, known_ids)
+    baseline, _, _ = _metric(index, metric, population, ksi_ids, known_ids)
     if metric == "count":
         baseline = float(len(population))
 
@@ -196,7 +225,7 @@ def rank_scenarios(
                         break
                 if len(ids) < min_support:
                     continue
-                score, low, high = _metric(dataset, metric, ids, ksi_ids, known_ids)
+                score, low, high = _metric(index, metric, ids, ksi_ids, known_ids)
                 if score is None:
                     continue
                 results.append(RankedScenario(Query.of(dict(zip(attrs, values))), len(ids),
@@ -223,15 +252,18 @@ def rank_scenarios_bruteforce(
     known = Counter()
     ksi = Counter()
     deaths = defaultdict(lambda: [0, 0])
-    pop = pop_known = pop_ksi = pop_deaths = pop_with = 0
+    pop = pop_deaths = pop_with = 0
+    pop_known = pop_ksi = 0.0
+    known_n = Counter()
     combos = [c for size in range(1, max_conditions + 1) for c in combinations(attributes, size)]
     for record in dataset:
         if not within.matches(record):
             continue
         pop += 1
+        w = record.weight
         is_known = record.severity != UNKNOWN
-        pop_known += is_known
-        pop_ksi += record.is_ksi
+        pop_known += w * is_known
+        pop_ksi += w * record.is_ksi
         if record.fatalities is not None:
             pop_deaths += record.fatalities
             pop_with += 1
@@ -241,8 +273,9 @@ def rank_scenarios_bruteforce(
                 continue
             key = (attrs, vals)
             support[key] += 1
-            known[key] += is_known
-            ksi[key] += record.is_ksi
+            known[key] += w * is_known
+            known_n[key] += is_known
+            ksi[key] += w * record.is_ksi
             if record.fatalities is not None:
                 deaths[key][0] += record.fatalities
                 deaths[key][1] += 1
@@ -264,7 +297,7 @@ def rank_scenarios_bruteforce(
             if not known[key]:
                 continue
             value = ksi[key] / known[key]
-            low, high = wilson_interval(ksi[key], known[key])
+            low, high = wilson_from_rate(value, known_n[key])
         else:
             if not deaths[key][1]:
                 continue

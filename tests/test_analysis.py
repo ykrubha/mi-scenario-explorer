@@ -127,3 +127,43 @@ def test_overlap_warning(fixtures_dir):
 def test_distribution(index):
     counts = analysis.distribution(index, "weather", Query.of(area="urban"))
     assert sum(counts.values()) == index.count(Query.of(area="urban"))
+
+
+# ---- survey weights (CRSS)
+
+@pytest.fixture(scope="module")
+def weighted_index():
+    return InvertedIndexEngine(make_dataset(4000, seed=31, weighted=True))
+
+
+def test_weighted_ksi_rate_matches_hand_computation(weighted_index):
+    q = Query.of(area="rural")
+    s = analysis.summarize(weighted_index, q)
+    rows = [r for r in weighted_index.dataset if q.matches(r)]
+    known = [r for r in rows if r.severity != UNKNOWN]
+    expected = sum(r.weight for r in known if r.severity in KSI) / sum(r.weight for r in known)
+    assert s.ksi_rate == pytest.approx(expected)
+    assert s.estimated_crashes == pytest.approx(sum(r.weight for r in rows))
+    assert s.count == len(rows)                     # counts stay sample records
+
+
+def test_weights_change_the_rate():
+    """Discriminating: an unweighted implementation gives a different (wrong) answer here."""
+    from scenario_explorer.records import Dataset
+    base = dict(source="crss", year="2022", weather="rain", lighting="daylight", area="urban",
+                road_class="local", time_of_day="midday", day_type="weekday")
+    rows = [dict(base, source_key="a", severity="serious", weight=10.0),
+            dict(base, source_key="b", severity="none", weight=990.0)]
+    dataset, _ = Dataset.build(rows)
+    s = analysis.summarize(InvertedIndexEngine(dataset), Query())
+    assert s.ksi_rate == pytest.approx(0.01)        # not 0.5
+    assert s.estimated_crashes == pytest.approx(1000)
+
+
+@pytest.mark.parametrize("metric", ["ksi_rate", "count"])
+def test_weighted_index_ranking_equals_bruteforce(weighted_index, metric):
+    fast = analysis.rank_scenarios(weighted_index, metric, min_support=60, top=None)
+    slow = analysis.rank_scenarios_bruteforce(weighted_index.dataset, metric, min_support=60, top=None)
+    assert [(r.query, r.support) for r in fast] == [(r.query, r.support) for r in slow]
+    assert [r.value for r in fast] == pytest.approx([r.value for r in slow])
+    assert fast[0].baseline == pytest.approx(slow[0].baseline)

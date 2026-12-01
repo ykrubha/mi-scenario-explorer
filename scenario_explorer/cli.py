@@ -8,7 +8,8 @@
     python -m scenario_explorer.cli check   --queries 2000
     python -m scenario_explorer.cli bench   --queries 200 --out results/
 
-With no --fars/--mtcf flags, data is read from data/raw/fars/ and data/raw/mtcf/*.csv.
+With no --fars/--crss/--mtcf flags, data is read from data/raw/fars/, data/raw/crss/
+and (optionally) data/raw/mtcf/*.csv.
 """
 
 from __future__ import annotations
@@ -26,7 +27,12 @@ from .query import Query
 from .schema import ATTRIBUTES, CLOSED_VOCAB
 
 DEFAULT_FARS = Path("data/raw/fars")
+DEFAULT_CRSS = Path("data/raw/crss")
 DEFAULT_MTCF = Path("data/raw/mtcf")
+
+
+def _has_accident_files(root: Path) -> bool:
+    return root.exists() and any(p.name.lower() == "accident.csv" for p in root.rglob("*"))
 
 
 def _pct(x: float | None) -> str:
@@ -34,16 +40,16 @@ def _pct(x: float | None) -> str:
 
 
 def load(args):
-    fars = args.fars or ([DEFAULT_FARS] if DEFAULT_FARS.exists() and any(DEFAULT_FARS.rglob("*.[cC][sS][vV]")) else [])
+    fars = args.fars or ([DEFAULT_FARS] if _has_accident_files(DEFAULT_FARS) else [])
+    crss = args.crss or ([DEFAULT_CRSS] if _has_accident_files(DEFAULT_CRSS) else [])
     mtcf = args.mtcf or (sorted(DEFAULT_MTCF.glob("*.csv")) if DEFAULT_MTCF.exists() else [])
-    if args.only == "fars":
-        mtcf = []
-    elif args.only == "mtcf":
-        fars = []
+    if args.only:
+        fars, crss, mtcf = [x if args.only == name else [] for name, x in
+                            (("fars", fars), ("crss", crss), ("mtcf", mtcf))]
     start = time.perf_counter()
     loader = load_sources if args.no_cache else load_sources_cached
-    dataset, reports, duplicates = loader(fars, mtcf, state=None if args.all_states else "26",
-                                          mtcf_columns=args.mtcf_columns)
+    dataset, reports, duplicates = loader(fars, mtcf, state="26" if args.michigan_only else None,
+                                          mtcf_columns=args.mtcf_columns, crss=crss)
     if not args.quiet:
         for report in reports:
             print(report.summary(), file=sys.stderr)
@@ -60,7 +66,10 @@ def _warn(engine, query: Query) -> None:
 
 def print_summary(title: str, s: analysis.ScenarioSummary) -> None:
     print(f"\n== {title}: {s.query.describe()}")
-    print(f"   crashes: {s.count:,}  ({_pct(s.share_of_dataset)} of dataset)")
+    print(f"   crashes: {s.count:,} records ({_pct(s.share_of_dataset)} of dataset)"
+          + (f", ~{s.estimated_crashes:,.0f} crashes after survey weighting"
+             if abs(s.estimated_crashes - s.count) > 0.5 else ""))
+
     if s.count:
         sev = ", ".join(f"{k}={v:,}" for k, v in sorted(s.severity_counts.items(), key=lambda kv: -kv[1]))
         print(f"   severity: {sev}")
@@ -119,8 +128,9 @@ def cmd_rank(args):
     dataset = load(args)
     index = InvertedIndexEngine(dataset)
     within = Query.parse(args.within) if args.within else None
-    if within is None and {"fars", "mtcf"} <= dataset.sources():
-        within = Query.of(source="fars" if args.metric == "deaths_per_crash" else "mtcf")
+    if within is None and len(dataset.sources()) > 1:
+        severity_source = "crss" if "crss" in dataset.sources() else "mtcf"
+        within = Query.of(source="fars" if args.metric == "deaths_per_crash" else severity_source)
         print(f"note: both sources loaded; ranking within {within.describe()} to avoid double-counting",
               file=sys.stderr)
     start = time.perf_counter()
@@ -193,10 +203,12 @@ def cmd_bench(args):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="scenario_explorer", description="Explore Michigan crashes by driving scenario.")
     p.add_argument("--fars", action="append", type=Path, help="FARS accident.csv or a folder of them (repeatable)")
+    p.add_argument("--crss", action="append", type=Path, help="CRSS accident.csv or a folder of them (repeatable)")
     p.add_argument("--mtcf", action="append", type=Path, help="Michigan Traffic Crash Facts CSV export (repeatable)")
     p.add_argument("--mtcf-columns", type=Path, help="JSON mapping attribute -> MTCF column header")
-    p.add_argument("--all-states", action="store_true", help="keep FARS crashes from every state (scale tests)")
-    p.add_argument("--only", choices=["fars", "mtcf"], help="load just one of the sources")
+    p.add_argument("--michigan-only", action="store_true",
+                   help="drop non-Michigan FARS crashes at load time (by default every state is kept; filter with state=26)")
+    p.add_argument("--only", choices=["fars", "crss", "mtcf"], help="load just one of the sources")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--no-cache", action="store_true", help="re-parse the CSVs instead of using data/cache")
     sub = p.add_subparsers(dest="command", required=True)
