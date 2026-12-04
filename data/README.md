@@ -4,7 +4,7 @@ Raw data is not committed (see `.gitignore`). Both sources are public NHTSA file
 and one command downloads them:
 
 ```bash
-python scripts/download_data.py          # FARS + CRSS, 2016-2023 (16 zips, 25-60 MB each)
+python scripts/download_data.py          # FARS 2015-2023 + CRSS 2016-2023 (17 zips, 25-60 MB each)
 ```
 
 This writes:
@@ -18,7 +18,7 @@ Only `accident.csv` is kept from each zip. The zips are deleted after extraction
 
 Options:
 - `--dataset fars` or `--dataset crss` downloads only one of the two.
-- `--years 2021 2022` downloads only those years.
+- `--years 2021 2022` downloads only those years (for both datasets).
 - `--keep-zips` keeps the zip files.
 
 If NHTSA moves the files, download `FARS<year>NationalCSV.zip` and `CRSS<year>CSV.zip`

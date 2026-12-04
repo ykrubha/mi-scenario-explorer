@@ -10,20 +10,49 @@ Under the hood are two query engines with identical answers: a full scan, and an
 
 ## Quick start
 
+Needs **Python 3.10 or newer** and about 1.5 GB of free memory for the full dataset. Run every command from the repository's top folder.
+
+**1. Install**
+
 ```bash
+git clone https://github.com/ykrubha/mi-scenario-explorer.git
+cd mi-scenario-explorer
+python3 -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
-python -m pytest                                  # 202 tests, ~3 s, no data needed
-
-python scripts/download_data.py                   # FARS + CRSS 2016-2023 -> data/raw/
-python -m scenario_explorer.cli stats --by source region severity   # check the load
-
-python -m scenario_explorer.cli check --queries 5000   # falsification check on real data
-python -m scenario_explorer.cli bench                  # writes results/benchmark.{md,png,csv}
-python scripts/find_insights.py                        # writes results/insights.md
-streamlit run app.py
 ```
 
-(`make install data test check bench bench-fars insights app` do the same.)
+**2. Run the tests** (no data needed, about 5 seconds)
+
+```bash
+python -m pytest
+```
+
+**3. Get the data** (FARS 2015–2023 + CRSS 2016–2023 from NHTSA, about 5–15 minutes, ~400 MB)
+
+```bash
+python scripts/download_data.py
+python -m scenario_explorer.cli stats --by source      # should report 739,498 crashes
+```
+
+The first load parses every CSV (about 30 s) and caches the result in `data/cache/`; later commands start in a few seconds.
+
+**4. Start the interface**
+
+```bash
+streamlit run app.py                                   # the app, at http://localhost:8501
+python -m scenario_explorer.cli --help                 # or the command line
+```
+
+**5. Reproduce the evidence in SPEC.md and REPORT.md** (optional)
+
+```bash
+python -m scenario_explorer.cli check --queries 1000   # falsification check, ~3 min
+python -m scenario_explorer.cli bench                  # benchmark, ~20 min -> results/benchmark.{md,png,csv}
+python scripts/find_insights.py                        # findings -> results/insights.md
+```
+
+(`make install test data app check bench insights` run the same steps.)
 
 ## CLI examples
 

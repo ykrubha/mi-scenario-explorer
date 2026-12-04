@@ -1,11 +1,12 @@
 """Download NHTSA FARS and CRSS CSV files and keep only accident.csv for each year.
 
-    python scripts/download_data.py                       # FARS + CRSS, 2016-2023
+    python scripts/download_data.py                       # FARS 2015-2023 + CRSS 2016-2023
     python scripts/download_data.py --dataset crss --years 2021 2022
 
 Writes data/raw/<dataset>/<year>/accident.csv. Each zip is 25-60 MB and is
-deleted after extraction unless --keep-zips is given. 2016 is the first CRSS
-year, so both datasets default to 2016-2023 and cover the same years.
+deleted after extraction unless --keep-zips is given. By default FARS covers
+2015-2023 and CRSS 2016-2023 (2016 is the first CRSS year); these are the years
+behind the results in SPEC.md and REPORT.md.
 
 If NHTSA moves the files, download "FARS<year>NationalCSV.zip" / "CRSS<year>CSV.zip"
 by hand from https://www.nhtsa.gov/file-downloads?p=nhtsa/downloads/ and run
@@ -20,6 +21,8 @@ import sys
 import urllib.request
 import zipfile
 from pathlib import Path
+
+DEFAULT_YEARS = {"fars": list(range(2015, 2024)), "crss": list(range(2016, 2024))}
 
 DATASETS = {
     "fars": ("https://static.nhtsa.gov/nhtsa/downloads/FARS/{year}/National/FARS{year}NationalCSV.zip",
@@ -71,13 +74,14 @@ def download(dataset: str, years: list[int], out: Path, keep_zips: bool, from_zi
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--dataset", choices=["fars", "crss", "both"], default="both")
-    p.add_argument("--years", nargs="+", type=int, default=list(range(2016, 2024)))
+    p.add_argument("--years", nargs="+", type=int, help="default: FARS 2015-2023, CRSS 2016-2023")
     p.add_argument("--out", type=Path, default=Path("data/raw"))
     p.add_argument("--keep-zips", action="store_true")
     p.add_argument("--from-zips", type=Path, help="folder of already-downloaded zip files")
     args = p.parse_args()
     datasets = ["fars", "crss"] if args.dataset == "both" else [args.dataset]
-    failures = sum(download(d, args.years, args.out, args.keep_zips, args.from_zips) for d in datasets)
+    failures = sum(download(d, args.years or DEFAULT_YEARS[d], args.out, args.keep_zips, args.from_zips)
+                   for d in datasets)
     if failures:
         print(f"{failures} download(s) failed; see messages above", file=sys.stderr)
     return 1 if failures else 0
