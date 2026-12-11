@@ -23,7 +23,7 @@ The project direction, data-source decisions, scope, and evaluation approach wer
 - Confirmed that FARS already contained weather and lighting information, so I did not need to introduce NOAA data.
 - Documented the limitations of fatal-only crash data in SPEC.md.
 
-## Proposal stage · Data sources and project planning
+## 2026-10-30 ·  Proposal stage · Data sources and project planning
 
 **Asked:** Help evaluating the data sources suggested by professor, particularly Michigan Traffic Crash Facts (MTCF) and the Mcity dataset library, and organizing the project proposal.
 
